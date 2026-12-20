@@ -510,7 +510,7 @@ export default function RulesTab({ ctx }: { ctx: SettingsCtx }) {
                 </div>
               </div>
               <div className="flex shrink-0 items-center gap-0.5 max-mid:ml-12">
-                <Button variant="ghost" icon={Play} onClick={() => void applyNow(r)} disabled={running === r.id} className="h-8 px-2.5 text-[12.5px]">
+                <Button variant="ghost" icon={Play} onClick={() => void applyNow(r)} disabled={running === r.id} className="h-9 px-2.5 text-[12.5px]">
                   {running === r.id ? "적용 중" : "지금 적용"}
                 </Button>
                 <IconButton icon={Pencil} label="수정" size={16} onClick={() => setEditing(r)} />

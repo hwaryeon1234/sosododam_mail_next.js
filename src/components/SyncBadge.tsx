@@ -4,6 +4,7 @@ import { AlertCircle, Loader2, RefreshCw, Wifi, WifiOff } from "lucide-react";
 import { useState } from "react";
 import type { AccountDTO, AccountStatus } from "@/lib/types";
 import { ICON_STROKE, cx, ColorDot } from "./ui";
+import { useBackLayer } from "./useBackLayer";
 
 /** 상단 전체 동기화 상태 배지 (클릭하면 계정별 상세) */
 export default function SyncBadge({
@@ -22,6 +23,8 @@ export default function SyncBadge({
   onSyncNow: () => void;
 }) {
   const [open, setOpen] = useState(false);
+  // 뒤로가기 버튼/제스처 = 열린 상세 팝오버 닫기
+  useBackLayer(open, () => setOpen(false));
   const active = statuses.filter((s) => s.state !== "offline");
   const errors = active.filter((s) => s.state === "error");
   const connecting = active.filter((s) => s.state === "connecting" || s.state === "syncing");
@@ -58,14 +61,16 @@ export default function SyncBadge({
         disabled={syncing || !connected}
         title="지금 동기화"
         aria-label="지금 동기화"
-        className="inline-flex h-8 w-8 items-center justify-center rounded-full border border-line bg-paper text-ink-2 transition-colors hover:bg-sand hover:text-ink disabled:opacity-60"
+        className="inline-flex h-9 w-9 items-center justify-center rounded-full border border-line bg-paper text-ink-2 transition-colors hover:bg-sand hover:text-ink disabled:opacity-60"
       >
         <RefreshCw size={14} strokeWidth={ICON_STROKE} className={syncing ? "animate-spin" : ""} />
       </button>
       <button
         onClick={() => setOpen((v) => !v)}
+        aria-label={`동기화 상태: ${text}`}
+        title={text}
         className={cx(
-          "badge inline-flex h-8 items-center gap-1.5 rounded-full border px-3 text-[12.5px] font-medium transition-colors",
+          "badge inline-flex h-9 items-center justify-center gap-1.5 rounded-full border px-3 text-[12.5px] font-medium transition-colors max-mid:w-9 max-mid:gap-0 max-mid:px-0",
           tone === "live" && "border-[#d5eadf] bg-[#f1f8f4] text-live",
           tone === "sync" && "border-line bg-sand text-ink-2",
           tone === "warn" && "border-[#f0dcc0] bg-[#fdf6ec] text-warn",
@@ -76,17 +81,17 @@ export default function SyncBadge({
         {tone === "sync" && <Loader2 size={13} strokeWidth={ICON_STROKE} className="animate-spin" />}
         {tone === "warn" && <AlertCircle size={13} strokeWidth={ICON_STROKE} />}
         {tone === "off" && <WifiOff size={13} strokeWidth={ICON_STROKE} />}
-        {text}
+        <span className="max-mid:hidden">{text}</span>
       </button>
       {open && (
         <>
           <div className="fixed inset-0 z-30" onClick={() => setOpen(false)} />
-          <div className="absolute top-10 right-0 z-40 w-[320px] rounded-[14px] border border-line bg-paper p-2 shadow-pop">
-            <div className="flex items-center justify-between px-2.5 py-2">
+          <div className="absolute top-10 right-0 z-40 w-[320px] max-w-[calc(100vw-24px)] rounded-[14px] border border-line bg-paper p-2 shadow-pop">
+            <div className="flex items-center justify-between gap-2 px-2.5 py-2">
               <span className="text-[13px] font-semibold">계정별 동기화 상태</span>
               <button
                 onClick={onReconnect}
-                className="label inline-flex items-center gap-1 rounded-lg px-2 py-1 text-[12.5px] text-ink-2 hover:bg-sand-2"
+                className="label inline-flex h-9 items-center gap-1 rounded-lg px-2.5 text-[12.5px] text-ink-2 hover:bg-sand-2"
               >
                 <RefreshCw size={13} strokeWidth={ICON_STROKE} /> 다시 연결
               </button>

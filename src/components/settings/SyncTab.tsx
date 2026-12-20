@@ -103,7 +103,7 @@ export default function SyncTab({ ctx }: { ctx: SettingsCtx }) {
 
   return (
     <div>
-      <div className="mb-4 flex items-center gap-3 text-[13px] text-ink-2">
+      <div className="mb-4 flex flex-wrap items-center gap-x-3 gap-y-1 text-[13px] text-ink-2">
         <span className="badge inline-flex items-center gap-1.5 rounded-full bg-[#f1f8f4] px-3 py-1 font-medium text-live">
           <span className="pulse-dot h-2 w-2 rounded-full bg-live" />
           실시간 {live}/{accounts.filter((a) => a.enabled).length}
@@ -154,14 +154,14 @@ export default function SyncTab({ ctx }: { ctx: SettingsCtx }) {
                 </div>
               )}
               <div className="mt-3 flex gap-2">
-                <Button icon={busy === `r${a.id}` ? Loader2 : PlugZap} onClick={() => void reconnect(a.id)} disabled={!a.enabled || !!busy} className="h-8 text-[12.5px]">
+                <Button icon={busy === `r${a.id}` ? Loader2 : PlugZap} onClick={() => void reconnect(a.id)} disabled={!a.enabled || !!busy} className="h-9 text-[12.5px]">
                   재연결
                 </Button>
                 <Button
                   icon={busy === `s${a.id}` ? Loader2 : RefreshCw}
                   onClick={() => void syncNow(a.id)}
                   disabled={!a.enabled || st?.state !== "live" || !!busy}
-                  className={cx("h-8 text-[12.5px]", busy === `s${a.id}` && "[&_svg]:animate-spin")}
+                  className={cx("h-9 text-[12.5px]", busy === `s${a.id}` && "[&_svg]:animate-spin")}
                 >
                   지금 동기화
                 </Button>
@@ -179,7 +179,7 @@ export default function SyncTab({ ctx }: { ctx: SettingsCtx }) {
             경고·오류만
           </label>
           <select
-            className="h-8 rounded-[10px] border border-line bg-paper px-2.5 text-[12.5px] text-ink-2"
+            className="h-9 rounded-[10px] border border-line bg-paper px-2.5 text-[12.5px] text-ink-2"
             value={logFilter}
             onChange={(e) => setLogFilter(e.target.value === "all" ? "all" : Number(e.target.value))}
             aria-label="계정별 기록 보기"

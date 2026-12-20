@@ -3,6 +3,7 @@
 import { Activity, ArrowLeft, BookUser, Database, ListFilter, ShieldCheck, SlidersHorizontal, Users, type LucideIcon } from "lucide-react";
 import { useRouter } from "next/navigation";
 import { useCallback, useEffect, useRef, useState } from "react";
+import { skipPopForNextNavigation } from "@/lib/backStack";
 import { ConfirmDialog, ICON_STROKE, Toasts, cx, type ToastItem } from "../ui";
 import AccountsTab from "./AccountsTab";
 import ContactsTab from "./ContactsTab";
@@ -34,7 +35,7 @@ export default function SettingsApp({ authEnabled = false }: { authEnabled?: boo
   const router = useRouter();
   const [tab, setTab] = useState<TabKey>("general");
   const [toasts, setToasts] = useState<ToastItem[]>([]);
-  const [pending, setPending] = useState<(() => void) | null>(null);
+  const [pending, setPending] = useState<{ kind: "tab"; key: TabKey } | { kind: "leave" } | null>(null);
   const dirty = useRef(false);
 
   useEffect(() => {
@@ -65,16 +66,20 @@ export default function SettingsApp({ authEnabled = false }: { authEnabled?: boo
     dirty.current = d;
   }, []);
 
-  const guard = (fn: () => void) => {
-    if (dirty.current) setPending(() => fn);
-    else fn();
+  const applyTab = (key: TabKey) => {
+    dirty.current = false;
+    setTab(key);
+    history.replaceState(null, "", `#${key}`);
   };
-  const goTab = (key: TabKey) =>
-    guard(() => {
-      dirty.current = false;
-      setTab(key);
-      history.replaceState(null, "", `#${key}`);
-    });
+  const goTab = (key: TabKey) => {
+    if (key === tab) return;
+    if (dirty.current) setPending({ kind: "tab", key });
+    else applyTab(key);
+  };
+  const leave = () => {
+    if (dirty.current) setPending({ kind: "leave" });
+    else router.push("/");
+  };
 
   // 좁은 창의 가로 탭: 현재 탭이 보이도록 스크롤
   const tabBar = useRef<HTMLElement>(null);
@@ -91,7 +96,7 @@ export default function SettingsApp({ authEnabled = false }: { authEnabled?: boo
       <div className="shrink-0 border-b border-line bg-sand mid:hidden">
         <div className="flex items-center gap-2 px-3 pt-3">
           <button
-            onClick={() => guard(() => router.push("/"))}
+            onClick={leave}
             aria-label="메일로 돌아가기"
             className="inline-flex h-9 w-9 items-center justify-center rounded-[10px] text-ink-2 hover:bg-sand-2 hover:text-strong"
           >
@@ -120,7 +125,7 @@ export default function SettingsApp({ authEnabled = false }: { authEnabled?: boo
       <aside className="flex w-[248px] shrink-0 flex-col border-r border-line bg-sand max-mid:hidden">
         <div className="px-4 pt-5 pb-2">
           <button
-            onClick={() => guard(() => router.push("/"))}
+            onClick={leave}
             className="label inline-flex h-9 items-center gap-1.5 rounded-[10px] px-2.5 text-[13.5px] text-ink-2 hover:bg-sand-2 hover:text-strong"
           >
             <ArrowLeft size={16} strokeWidth={ICON_STROKE} />
@@ -171,10 +176,16 @@ export default function SettingsApp({ authEnabled = false }: { authEnabled?: boo
             label: "저장하지 않고 이동",
             variant: "danger",
             onClick: () => {
-              const fn = pending;
+              const action = pending;
               setPending(null);
               dirty.current = false;
-              fn?.();
+              if (!action) return;
+              if (action.kind === "tab") applyTab(action.key);
+              else {
+                // 확인창의 히스토리 항목은 되돌리지 않고 메일 화면으로 대체한다
+                skipPopForNextNavigation();
+                router.replace("/");
+              }
             },
           },
         ]}

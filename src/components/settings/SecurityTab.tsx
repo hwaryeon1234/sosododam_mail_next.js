@@ -180,7 +180,7 @@ export default function SecurityTab({ ctx, authEnabled }: { ctx: SettingsCtx; au
   return (
     <div className="space-y-6">
       {/* 로그인 계정 */}
-      <section className="rounded-[18px] border border-line bg-paper p-6">
+      <section className="rounded-[18px] border border-line bg-paper p-6 max-mid:p-4">
         <div className="flex flex-wrap items-center gap-3">
           <span className="flex h-10 w-10 items-center justify-center rounded-full bg-sand text-ink-2">
             <User size={18} strokeWidth={ICON_STROKE} />
@@ -217,7 +217,7 @@ export default function SecurityTab({ ctx, authEnabled }: { ctx: SettingsCtx; au
       </section>
 
       {/* 2단계 인증 */}
-      <section className="rounded-[18px] border border-line bg-paper p-6">
+      <section className="rounded-[18px] border border-line bg-paper p-6 max-mid:p-4">
         <div className="flex flex-wrap items-start gap-3">
           <span className={cx("flex h-10 w-10 items-center justify-center rounded-full", info.totpEnabled ? "bg-[#eef7f1] text-live" : "bg-sand text-ink-2")}>
             {info.totpEnabled ? <ShieldCheck size={18} strokeWidth={ICON_STROKE} /> : <Smartphone size={18} strokeWidth={ICON_STROKE} />}
@@ -256,11 +256,11 @@ export default function SecurityTab({ ctx, authEnabled }: { ctx: SettingsCtx; au
       </section>
 
       {/* 로그인된 기기 */}
-      <section className="rounded-[18px] border border-line bg-paper p-6">
+      <section className="rounded-[18px] border border-line bg-paper p-6 max-mid:p-4">
         <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
           <h3 className="text-[15px] font-semibold text-strong">로그인된 기기 {info.sessions.length}개</h3>
           {info.sessions.length > 1 && (
-            <Button variant="danger" icon={LogOut} onClick={() => setConfirmOthers(true)} className="h-8 text-[12.5px]">
+            <Button variant="danger" icon={LogOut} onClick={() => setConfirmOthers(true)} className="h-9 text-[12.5px]">
               다른 기기 모두 로그아웃
             </Button>
           )}
@@ -283,7 +283,7 @@ export default function SecurityTab({ ctx, authEnabled }: { ctx: SettingsCtx; au
               {!s.current && (
                 <Button
                   icon={LogOut}
-                  className="h-8 text-[12.5px]"
+                  className="h-9 text-[12.5px]"
                   onClick={() =>
                     void api
                       .revokeSession(s.id)
@@ -303,7 +303,7 @@ export default function SecurityTab({ ctx, authEnabled }: { ctx: SettingsCtx; au
       </section>
 
       {/* 로그인 기록 */}
-      <section className="rounded-[18px] border border-line bg-paper p-6">
+      <section className="rounded-[18px] border border-line bg-paper p-6 max-mid:p-4">
         <h3 className="mb-3 text-[15px] font-semibold text-strong">최근 로그인 기록</h3>
         <div className="scroll-thin max-h-[380px] overflow-y-auto">
           {info.log.map((l) => {

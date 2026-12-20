@@ -46,7 +46,7 @@ export default function GeneralTab({ ctx }: { ctx: SettingsCtx }) {
 
   return (
     <div className="max-w-[640px]">
-      <section className="rounded-[18px] border border-line bg-paper p-6">
+      <section className="rounded-[18px] border border-line bg-paper p-6 max-mid:p-4">
         <h3 className="text-[15px] font-semibold text-strong">앱 이름</h3>
         <p className="mt-1 text-[13px] text-ink-2">사이드바 제목, 브라우저 탭 제목, 로그인 화면, 설치한 앱(PWA)의 이름으로 쓰입니다.</p>
         <div className="mt-5 flex items-end gap-2">
@@ -65,12 +65,12 @@ export default function GeneralTab({ ctx }: { ctx: SettingsCtx }) {
         </div>
         <div className="mt-5 rounded-[14px] bg-sand px-4 py-3.5">
           <div className="label mb-2 text-[11.5px] font-semibold text-mute">미리보기</div>
-          <div className="flex items-center gap-6">
-            <span className="truncate text-[15px] font-bold tracking-tight text-strong">{preview}</span>
-            <span className="truncate rounded-[8px] border border-line bg-paper px-3 py-1 text-[12.5px] text-ink-2">(3) {preview}</span>
+          <div className="flex flex-wrap items-center gap-x-6 gap-y-1">
+            <span className="min-w-0 truncate text-[15px] font-bold tracking-tight text-strong">{preview}</span>
+            <span className="min-w-0 max-w-full truncate rounded-[8px] border border-line bg-paper px-3 py-1 text-[12.5px] text-ink-2">(3) {preview}</span>
           </div>
         </div>
-        <div className="mt-5 flex justify-end gap-2">
+        <div className="mt-5 flex flex-wrap justify-end gap-2">
           {saved !== def && (
             <Button variant="ghost" icon={RotateCcw} onClick={() => void save("")} disabled={busy}>
               기본값으로

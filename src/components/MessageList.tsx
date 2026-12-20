@@ -6,6 +6,7 @@ import { listDate } from "@/lib/format";
 import type { AccountDTO, FolderDTO, MessageAction, MessageSummary } from "@/lib/types";
 import { folderIcon, folderLabel } from "./folderIcon";
 import { ColorDot, ICON_STROKE, cx } from "./ui";
+import { useBackLayer } from "./useBackLayer";
 
 /** 일정한 굵기의 선형 체크박스 */
 function CheckBox({
@@ -28,7 +29,7 @@ function CheckBox({
         onClick(e);
       }}
       className={cx(
-        "inline-flex h-[18px] w-[18px] shrink-0 items-center justify-center rounded-[5px] border transition-colors",
+        "relative inline-flex h-[18px] w-[18px] shrink-0 items-center justify-center rounded-[5px] border transition-colors after:absolute after:-inset-1.5 after:content-['']",
         state === "off" ? "border-[#cfc7bc] bg-paper hover:border-ink-2" : "border-accent bg-accent text-white",
       )}
     >
@@ -44,7 +45,7 @@ function BulkBtn({ icon: Icon, label, onClick, disabled, title }: { icon: typeof
       onClick={onClick}
       disabled={disabled}
       title={title ?? label}
-      className="label inline-flex h-8 items-center gap-1.5 rounded-[9px] px-2.5 text-[12.5px] font-medium text-ink-2 transition-colors hover:bg-sand-2 hover:text-ink disabled:opacity-40 disabled:hover:bg-transparent"
+      className="label inline-flex h-9 items-center gap-1.5 rounded-[9px] px-2.5 text-[12.5px] font-medium text-ink-2 transition-colors hover:bg-sand-2 hover:text-ink disabled:opacity-40 disabled:hover:bg-transparent"
     >
       <Icon size={15} strokeWidth={ICON_STROKE} />
       {label}
@@ -143,6 +144,8 @@ export default function MessageList({
     }
   };
   const [moveOpen, setMoveOpen] = useState(false);
+  // 뒤로가기 버튼/제스처 = 열린 이동 메뉴 닫기
+  useBackLayer(moveOpen, () => setMoveOpen(false));
   const selecting = checked.size > 0;
   const allState: "on" | "off" | "mixed" = !selecting ? "off" : items.length > 0 && items.every((m) => checked.has(m.id)) ? "on" : "mixed";
   const checkedItems = items.filter((m) => checked.has(m.id));
@@ -199,7 +202,7 @@ export default function MessageList({
                 title={threadMode ? "대화 묶어 보기 켜짐 (끄려면 클릭)" : "대화 묶어 보기 꺼짐 (켜려면 클릭)"}
                 aria-label="대화 묶어 보기"
                 className={cx(
-                  "inline-flex h-8 w-8 items-center justify-center rounded-full border transition-colors",
+                  "inline-flex h-9 w-9 items-center justify-center rounded-full border transition-colors",
                   threadMode ? "border-accent bg-accent text-white" : "border-line bg-paper text-ink-2 hover:bg-sand hover:text-ink",
                 )}
               >
@@ -223,14 +226,14 @@ export default function MessageList({
             <button
               aria-label="검색어 지우기"
               onClick={() => onQuery("")}
-              className="absolute top-1/2 right-2.5 -translate-y-1/2 rounded-md p-0.5 text-mute hover:text-ink"
+              className="absolute top-1/2 right-1.5 inline-flex h-7 w-7 -translate-y-1/2 items-center justify-center rounded-lg text-mute hover:bg-sand-2 hover:text-ink"
             >
               <X size={15} strokeWidth={ICON_STROKE} />
             </button>
           )}
         </div>
         {selecting ? (
-          <div className="relative mt-3 flex h-9 items-center gap-0.5 rounded-[12px] bg-sand px-1.5">
+          <div className="relative mt-3 flex flex-wrap items-center gap-1 rounded-[12px] bg-sand p-1.5">
             <span className="px-1">
               <CheckBox state={allState} label="전체 선택" onClick={() => onCheckAll(allState !== "on")} />
             </span>
@@ -276,14 +279,14 @@ export default function MessageList({
               onClick={() => onCheckAll(false)}
               aria-label="선택 해제"
               title="선택 해제 (Esc)"
-              className="ml-auto inline-flex h-7 w-7 items-center justify-center rounded-[8px] text-mute hover:bg-sand-2 hover:text-ink"
+              className="ml-auto inline-flex h-9 w-9 items-center justify-center rounded-[8px] text-mute hover:bg-sand-2 hover:text-ink"
             >
-              <X size={15} strokeWidth={ICON_STROKE} />
+              <X size={16} strokeWidth={ICON_STROKE} />
             </button>
           </div>
         ) : (
-          <div className="mt-3 flex items-center gap-1.5 overflow-x-auto">
-            <span className="pr-1 pl-[7px]">
+          <div className="mt-3 flex flex-wrap items-center gap-1.5 max-mid:gap-1 max-mid:gap-y-2">
+            <span className="pr-1 pl-[7px] max-mid:pl-1">
               <CheckBox state="off" label="전체 선택" onClick={() => onCheckAll(true)} />
             </span>
           {FILTERS.map((f) => (
@@ -291,7 +294,7 @@ export default function MessageList({
               key={f.key}
               onClick={() => onFilter(f.key)}
               className={cx(
-                "label h-7 rounded-full px-3 text-[12.5px] font-medium transition-colors",
+                "label h-9 shrink-0 rounded-full px-3 text-[12.5px] font-medium transition-colors max-mid:px-2.5",
                 filter === f.key ? "bg-accent text-white" : "bg-sand text-ink-2 hover:bg-sand-2",
               )}
             >
@@ -302,7 +305,7 @@ export default function MessageList({
             <select
               value={accountFilter ?? ""}
               onChange={(e) => onAccountFilter(e.target.value ? Number(e.target.value) : null)}
-              className="label ml-auto h-7 max-w-[150px] rounded-full border-0 bg-sand px-3 text-[12.5px] text-ink-2 outline-none hover:bg-sand-2"
+              className="label ml-auto h-9 max-w-[150px] shrink-0 rounded-full border-0 bg-sand px-3 text-[12.5px] text-ink-2 outline-none hover:bg-sand-2 max-mid:ml-0 max-mid:w-full max-mid:max-w-none max-mid:px-3"
               aria-label="계정 필터"
             >
               <option value="">모든 계정</option>

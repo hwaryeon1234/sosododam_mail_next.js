@@ -2,6 +2,7 @@
 
 import { X, type LucideIcon } from "lucide-react";
 import { useEffect, useRef, useState, type ButtonHTMLAttributes, type ReactNode } from "react";
+import { useBackLayer } from "./useBackLayer";
 
 export function cx(...c: (string | false | null | undefined)[]) {
   return c.filter(Boolean).join(" ");
@@ -119,6 +120,8 @@ export function Modal({
   const [nudge, setNudge] = useState(false);
   const onCloseRef = useRef(onClose);
   onCloseRef.current = onClose;
+  // 뒤로가기 버튼/제스처 = 닫기(X)
+  useBackLayer(open, () => onCloseRef.current());
   useEffect(() => {
     if (!open) return;
     const onKey = (e: KeyboardEvent) => {
@@ -154,8 +157,8 @@ export function Modal({
         )}
         style={{ maxWidth: width }}
       >
-        <div className="flex items-center justify-between border-b border-line px-6 py-4">
-          <h2 className="text-[16px] font-semibold">{title}</h2>
+        <div className="flex items-center justify-between border-b border-line px-6 py-4 max-mid:px-4 max-mid:py-3.5">
+          <h2 className="min-w-0 truncate pr-2 text-[16px] font-semibold">{title}</h2>
           <IconButton icon={X} label="닫기" onClick={onClose} />
         </div>
         <div className="scroll-thin min-h-0 flex-1 overflow-y-auto">{children}</div>
@@ -188,6 +191,8 @@ export function ConfirmDialog({
   const { mounted, visible } = useMountTransition(open, 150);
   const onCancelRef = useRef(onCancel);
   onCancelRef.current = onCancel;
+  // 뒤로가기 버튼/제스처 = 취소
+  useBackLayer(open, () => onCancelRef.current());
   useEffect(() => {
     if (!open) return;
     const onKey = (e: KeyboardEvent) => {
@@ -204,18 +209,24 @@ export function ConfirmDialog({
   if (!mounted) return null;
   return (
     <div
-      className={cx("fixed inset-0 z-[70] flex items-center justify-center bg-[rgba(35,33,30,0.32)] p-6", backdropAnim(visible))}
+      className={cx("fixed inset-0 z-[70] flex items-center justify-center bg-[rgba(35,33,30,0.32)] p-6 max-mid:p-4", backdropAnim(visible))}
       onMouseDown={(e) => e.target === e.currentTarget && onCancel()}
     >
-      <div role="alertdialog" aria-modal="true" aria-label={title} className={cx("w-full max-w-[400px] rounded-[18px] bg-paper p-6 shadow-pop", panelAnim(visible))}>
+      <div role="alertdialog" aria-modal="true" aria-label={title} className={cx("w-full max-w-[400px] rounded-[18px] bg-paper p-6 shadow-pop max-mid:p-5", panelAnim(visible))}>
         <h3 className="text-[16px] font-semibold text-strong">{title}</h3>
         {message && <div className="mt-2 text-[13.5px] leading-relaxed text-ink-2">{message}</div>}
-        <div className="mt-6 flex flex-wrap justify-end gap-2">
-          <Button variant="ghost" onClick={onCancel}>
+        <div className="mt-6 flex flex-wrap justify-end gap-2 max-mid:flex-col-reverse max-mid:items-stretch">
+          <Button variant="ghost" onClick={onCancel} className="max-mid:w-full">
             취소
           </Button>
           {actions.map((a) => (
-            <Button key={a.label} variant={a.variant ?? "secondary"} onClick={a.onClick} autoFocus={a.variant === "primary"}>
+            <Button
+              key={a.label}
+              variant={a.variant ?? "secondary"}
+              onClick={a.onClick}
+              autoFocus={a.variant === "primary"}
+              className="max-mid:min-h-11 max-mid:w-full"
+            >
               {a.label}
             </Button>
           ))}
