@@ -119,6 +119,42 @@ function migrate(db: Database.Database) {
       `);
     })();
   }
+  // v3: 계정별 발신자 이름·회신 주소·HTML 서명·동기화 개수, 주소록, 필터 규칙
+  const addColumn = (table: string, col: string, def: string) => {
+    const has = (db.prepare(`PRAGMA table_info(${table})`).all() as { name: string }[]).some((c) => c.name === col);
+    if (!has) db.exec(`ALTER TABLE ${table} ADD COLUMN ${col} ${def}`);
+  };
+  addColumn("accounts", "from_name", "TEXT NOT NULL DEFAULT ''");
+  addColumn("accounts", "reply_to", "TEXT NOT NULL DEFAULT ''");
+  addColumn("accounts", "signature_html", "INTEGER NOT NULL DEFAULT 0");
+  addColumn("accounts", "sync_limit", "INTEGER");
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS contacts (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      email TEXT NOT NULL UNIQUE COLLATE NOCASE,
+      name TEXT NOT NULL DEFAULT '',
+      memo TEXT NOT NULL DEFAULT '',
+      manual INTEGER NOT NULL DEFAULT 0,   -- 직접 추가/수정한 연락처
+      blocked INTEGER NOT NULL DEFAULT 0,  -- 차단: 새 메일을 스팸편지함으로 이동
+      created_at INTEGER NOT NULL,
+      updated_at INTEGER NOT NULL
+    );
+    CREATE TABLE IF NOT EXISTS rules (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      name TEXT NOT NULL DEFAULT '',
+      enabled INTEGER NOT NULL DEFAULT 1,
+      account_id INTEGER REFERENCES accounts(id) ON DELETE CASCADE, -- NULL = 모든 계정
+      field TEXT NOT NULL DEFAULT 'from',   -- from | subject | any
+      keyword TEXT NOT NULL,
+      mark_read INTEGER NOT NULL DEFAULT 0,
+      flag INTEGER NOT NULL DEFAULT 0,
+      move_target TEXT,                     -- special:\\Archive | path:폴더경로
+      notify TEXT NOT NULL DEFAULT 'default', -- default | mute | highlight
+      sort INTEGER NOT NULL DEFAULT 0,
+      created_at INTEGER NOT NULL
+    );
+  `);
+
   db.exec(`
     CREATE INDEX IF NOT EXISTS idx_messages_folder_date ON messages(folder_id, date_ms DESC, uid DESC);
     CREATE INDEX IF NOT EXISTS idx_messages_account_date ON messages(account_id, date_ms DESC, uid DESC);

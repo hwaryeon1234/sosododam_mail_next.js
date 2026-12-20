@@ -9,7 +9,7 @@ import { ColorDot, ICON_STROKE, cx } from "./ui";
 function Count({ n, strong }: { n: number; strong?: boolean }) {
   if (!n) return null;
   return (
-    <span className={cx("badge ml-auto pl-2 text-[12px] tabular-nums", strong ? "font-semibold text-ink" : "text-mute")}>
+    <span className={cx("badge ml-auto pl-2 text-[12px] tabular-nums", strong ? "font-semibold text-strong" : "text-mute")}>
       {n > 9999 ? "9999+" : n.toLocaleString()}
     </span>
   );
@@ -53,7 +53,7 @@ function Row({
       title={title}
       className={cx(
         "flex h-[34px] w-full items-center gap-2.5 rounded-[10px] pr-2.5 text-left text-[13.5px] transition-colors",
-        active ? "bg-sand-3 font-medium text-ink" : "text-ink-2 hover:bg-sand-2 hover:text-ink",
+        active ? "bg-sand-3 font-semibold text-strong" : "text-body hover:bg-sand-2 hover:text-strong",
       )}
       style={{ paddingLeft: 10 + indent * 14 }}
     >
@@ -179,7 +179,7 @@ export default function Sidebar({
                     <ColorDot color={a.color} size={10} />
                     {st?.state === "error" && <span className="absolute -top-1 -right-1 h-1.5 w-1.5 rounded-full bg-warn" />}
                   </span>
-                  <span className={cx("truncate text-[13.5px]", scope === `account:${a.id}` ? "font-medium text-ink" : "text-ink-2")}>
+                  <span className={cx("truncate text-[13.5px]", scope === `account:${a.id}` ? "font-semibold text-strong" : "font-medium text-body")}>
                     {a.name}
                   </span>
                   <UnreadPill n={inbox?.unread ?? a.unread} active={scope === `account:${a.id}`} />
@@ -246,7 +246,7 @@ export default function Sidebar({
           className="label flex h-9 w-full items-center gap-2.5 rounded-[10px] px-2.5 text-[13.5px] text-ink-2 hover:bg-sand-2 hover:text-ink"
         >
           <Settings2 size={17} strokeWidth={ICON_STROKE} />
-          계정 관리
+          설정
         </button>
         {onLogout && (
           <button

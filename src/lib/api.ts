@@ -1,4 +1,4 @@
-import type { AccountDTO, AccountInput, FolderDTO, MessageAction, MessageDetail, MessageSummary, AccountStatus } from "./types";
+import type { AccountDTO, AccountInput, AccountStatus, ContactDTO, DataUsage, FolderDTO, MessageAction, MessageDetail, MessageSummary, RuleDTO, SyncLogEntry } from "./types";
 
 async function req<T>(url: string, init?: RequestInit): Promise<T> {
   const res = await fetch(url, {
@@ -39,6 +39,25 @@ export const api = {
   saveDraft: (fd: FormData) => req<{ draftId: number | null }>("/api/drafts", { method: "POST", body: fd }),
   deleteDraft: (id: number) => req(`/api/drafts?id=${id}`, { method: "DELETE" }),
   logout: () => req("/api/auth/logout", { method: "POST" }),
+  // ── 설정 ──
+  reorderAccounts: (ids: number[]) => req("/api/accounts/order", { method: "PUT", body: JSON.stringify({ ids }) }),
+  reconnectAccount: (accountId: number) => req("/api/status", { method: "POST", body: JSON.stringify({ accountId }) }),
+  contacts: (q: string, filter: "all" | "saved" | "blocked") =>
+    req<ContactDTO[]>(`/api/address-book?${new URLSearchParams({ q, filter })}`),
+  saveContact: (c: { email: string; name?: string; memo?: string; blocked?: boolean }) =>
+    req("/api/address-book", { method: "POST", body: JSON.stringify(c) }),
+  blockContact: (email: string, blocked: boolean) =>
+    req("/api/address-book", { method: "POST", body: JSON.stringify({ email, blocked, onlyBlock: true }) }),
+  deleteContact: (email: string) => req(`/api/address-book?email=${encodeURIComponent(email)}`, { method: "DELETE" }),
+  rules: () => req<RuleDTO[]>("/api/rules"),
+  saveRule: (r: Partial<RuleDTO>) => req<{ id: number }>("/api/rules", { method: "POST", body: JSON.stringify(r) }),
+  deleteRule: (id: number) => req(`/api/rules?id=${id}`, { method: "DELETE" }),
+  applyRule: (id: number) => req<{ applied: number }>("/api/rules/apply", { method: "POST", body: JSON.stringify({ id }) }),
+  logs: () => req<SyncLogEntry[]>("/api/sync/logs"),
+  testNotify: (highlight: boolean, id: string) => req<{ id: string }>("/api/notify/test", { method: "POST", body: JSON.stringify({ highlight, id }) }),
+  dataUsage: () => req<DataUsage>("/api/data"),
+  cleanupCache: (days: number) => req<{ messages: number; freedBytes: number }>("/api/data/cleanup", { method: "POST", body: JSON.stringify({ days }) }),
+  rebuildIndex: () => req<{ indexed: number; ms: number }>("/api/data/reindex", { method: "POST" }),
 };
 
 export function attachmentUrl(messageId: number, attId: number, inline = false) {

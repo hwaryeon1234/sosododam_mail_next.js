@@ -1,17 +1,23 @@
-@import "pretendard/dist/web/variable/pretendardvariable-dynamic-subset.css";
+/* IBM Plex Sans KR (로컬 번들: unicode-range로 필요한 글자 묶음만 내려받음, 오프라인/PWA 동작) */
+@import "@fontsource/ibm-plex-sans-kr/400.css";
+@import "@fontsource/ibm-plex-sans-kr/500.css";
+@import "@fontsource/ibm-plex-sans-kr/600.css";
+@import "@fontsource/ibm-plex-sans-kr/700.css";
 @import "tailwindcss";
 
 @theme {
-  --font-sans: "Pretendard Variable", Pretendard, -apple-system, BlinkMacSystemFont, system-ui, "Apple SD Gothic Neo", "Noto Sans KR", sans-serif;
+  --font-sans: "IBM Plex Sans KR", -apple-system, BlinkMacSystemFont, system-ui, "Apple SD Gothic Neo", "Noto Sans KR", sans-serif;
 
   --color-paper: #ffffff;      /* 메인 배경 */
   --color-sand: #faf8f5;       /* 사이드바·보조 카드 */
   --color-sand-2: #f3efe9;     /* hover / 선택 */
   --color-sand-3: #ebe5dc;     /* 강한 선택 */
   --color-line: #ece7e0;       /* 구분선 */
-  --color-ink: #23211e;        /* 본문 텍스트 */
-  --color-ink-2: #55504a;      /* 보조 텍스트 */
-  --color-mute: #8f887f;       /* 흐린 텍스트 */
+  --color-strong: #111827;     /* 안 읽은 메일·선택 항목 등 가장 진한 텍스트 */
+  --color-body: #1f2937;       /* 보낸 사람·제목·폴더 이름 */
+  --color-ink: #1f2937;        /* 본문 텍스트 */
+  --color-ink-2: #4b4640;      /* 보조 텍스트 */
+  --color-mute: #78716c;       /* 흐린 텍스트 (흰 배경 대비 4.5:1 이상) */
   --color-accent: #2f2b26;     /* 주요 버튼 */
   --color-live: #3f9c6b;       /* 실시간 상태 */
   --color-warn: #c9822b;
@@ -30,6 +36,8 @@ body {
   color: var(--color-ink);
   font-family: var(--font-sans);
   -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+  text-rendering: optimizeLegibility;
   word-break: keep-all;
   overflow-wrap: break-word;
   color-scheme: light;

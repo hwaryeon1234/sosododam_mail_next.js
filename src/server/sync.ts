@@ -1,7 +1,7 @@
 import { ImapFlow, type FetchMessageObject } from "imapflow";
 import { simpleParser } from "mailparser";
 import { credentialsFromRow, getAccountRow, listAccountRows, type AccountCredentials, type AccountRow } from "./accounts";
-import { emit } from "./events";
+import { emit, log } from "./events";
 import * as store from "./store";
 import type { AccountState, AccountStatus } from "@/lib/types";
 
@@ -62,23 +62,40 @@ class AccountWorker {
   private inboxSyncing: Promise<void> | null = null;
   private prefetching = false;
   private inboxPath = "INBOX";
+  /** 계정별 동기화 개수 (설정값 없으면 환경 변수 기본값) */
+  private inboxLimit: number;
+  private folderLimit: number;
   state: AccountState = "connecting";
   error?: string;
   lastSync?: number;
+  connectedSince?: number;
+  lastErrorAt?: number;
 
   constructor(row: AccountRow, private onStatus: () => void) {
     this.id = row.id;
     this.creds = credentialsFromRow(row);
+    this.inboxLimit = row.sync_limit ?? INBOX_LIMIT;
+    this.folderLimit = Math.min(FOLDER_LIMIT, this.inboxLimit);
   }
 
   status(): AccountStatus {
-    return { accountId: this.id, state: this.state, error: this.error, lastSync: this.lastSync };
+    return {
+      accountId: this.id,
+      state: this.state,
+      error: this.error,
+      lastSync: this.lastSync,
+      idling: !!this.idleClient?.idling,
+      connectedSince: this.connectedSince,
+      retry: this.retry,
+      lastErrorAt: this.lastErrorAt,
+    };
   }
 
   private setState(s: AccountState, error?: string) {
     this.state = s;
     this.error = error;
     if (s === "live") this.lastSync = Date.now();
+    if (s === "error") this.lastErrorAt = Date.now();
     this.onStatus();
   }
 
@@ -103,6 +120,7 @@ class AccountWorker {
   private async connectIdle() {
     if (this.stopped) return;
     this.setState("connecting", this.error);
+    log(this.id, "info", this.retry ? `재연결 시도 (${this.retry}번째)` : "IMAP 연결 시작");
     const client = makeClient(this.creds, true);
     this.idleClient = client;
 
@@ -112,6 +130,8 @@ class AccountWorker {
     client.on("close", () => {
       if (this.idleClient !== client || this.stopped) return;
       this.idleClient = null;
+      this.connectedSince = undefined;
+      log(this.id, "warn", `연결 끊김: ${this.error || "서버가 연결을 닫음"}`);
       this.scheduleReconnect(this.error || "연결이 끊어졌습니다");
     });
     client.on("exists", (ev) => {
@@ -143,12 +163,15 @@ class AccountWorker {
       await client.mailboxOpen(this.inboxPath);
       await this.syncInbox();
       this.retry = 0;
+      this.connectedSince = Date.now();
       this.setState("live");
+      log(this.id, "info", `실시간 연결됨 (받은편지함 IDLE: ${this.inboxPath})`);
       // 이후 imapflow가 자동으로 IDLE 상태를 유지함
       void this.pollOtherFolders();
     } catch (e) {
       const msg = errMsg(e);
       this.error = msg;
+      log(this.id, "error", `연결 실패: ${msg}`);
       if (this.idleClient === client) {
         this.idleClient = null;
         client.close();
@@ -162,12 +185,14 @@ class AccountWorker {
     this.retry++;
     const delay = Math.min(60_000, 1000 * 2 ** Math.min(this.retry, 6)) + Math.floor(Math.random() * 1000);
     this.setState("error", `${reason} · ${Math.round(delay / 1000)}초 후 재연결`);
+    log(this.id, "warn", `${Math.round(delay / 1000)}초 후 재연결 예약`);
     if (this.reconnectTimer) clearTimeout(this.reconnectTimer);
     this.reconnectTimer = setTimeout(() => void this.connectIdle(), delay);
   }
 
   /** 수동 재연결 (상태 배지에서 클릭) */
   reconnectNow() {
+    log(this.id, "info", "수동 재연결 요청");
     if (this.reconnectTimer) clearTimeout(this.reconnectTimer);
     this.retry = 0;
     const c = this.idleClient;
@@ -204,7 +229,7 @@ class AccountWorker {
     // IDLE 연결은 이미 INBOX가 선택되어 있으므로 잠금만 획득
     const lock = await client.getMailboxLock(this.inboxPath);
     try {
-      await this.syncSelected(client, folder, INBOX_LIMIT, true);
+      await this.syncSelected(client, folder, this.inboxLimit, true);
     } finally {
       lock.release();
     }
@@ -239,6 +264,20 @@ class AccountWorker {
     }
     const added = store.upsertFetched(this.id, folder.id, newMsgs);
 
+    // 동기화 개수를 늘린 경우: 로컬에 없는 예전 메일을 이어서 받음 (알림 없음)
+    if (!isInitial && exists > 0) {
+      const localCount = store.localUids(folder.id).size;
+      const want = Math.min(limit, exists);
+      if (localCount < want) {
+        const minUid = store.minLocalUid(folder.id);
+        const older: FetchMessageObject[] = [];
+        const range = tailRange(exists, limit);
+        if (range) for await (const m of client.fetch(range, HEADER_QUERY)) if (m.uid < minUid) older.push(m);
+        const filled = store.upsertFetched(this.id, folder.id, older);
+        if (filled.length) log(this.id, "info", `${folder.path}: 예전 메일 ${filled.length}통 추가로 받음`);
+      }
+    }
+
     // 기존 캐시 범위: 플래그 갱신 + 서버에서 사라진 메일 제거
     if (!isInitial) {
       const minUid = store.minLocalUid(folder.id);
@@ -261,17 +300,32 @@ class AccountWorker {
     if (Array.isArray(unseen)) store.setFolderUnread(folder.id, unseen.length);
 
     if (added.length) {
-      const latestRow = store.getMessageRow(added[added.length - 1]);
-      emit({
-        type: "messages:new",
-        accountId: this.id,
-        folderId: folder.id,
-        count: notify && !isInitial ? added.length : 0,
-        latest:
-          latestRow && notify && !isInitial && !latestRow.seen
-            ? { id: latestRow.id, subject: latestRow.subject, fromName: latestRow.from_name, fromAddr: latestRow.from_addr }
-            : undefined,
-      });
+      const live = notify && !isInitial;
+      let visible = added;
+      let highlight = false;
+      if (live) {
+        log(this.id, "info", `새 메일 ${added.length}통`);
+        // 차단 목록·필터 규칙 적용 (이동·자동 읽음·알림 제외 메일은 알림에서 뺌)
+        const rows = new Map(added.map((id) => [id, store.getMessageRow(id)]));
+        const { processNewMessages } = await import("./rules");
+        const res = await processNewMessages(this.id, added).catch((e) => {
+          log(this.id, "warn", `규칙 적용 실패: ${errMsg(e)}`);
+          return { quiet: new Set<number>(), highlight: new Set<number>() };
+        });
+        visible = added.filter((id) => !res.quiet.has(id) && !rows.get(id)?.seen);
+        highlight = visible.some((id) => res.highlight.has(id));
+        const latestRow = visible.length ? rows.get(visible[visible.length - 1]) : undefined;
+        emit({
+          type: "messages:new",
+          accountId: this.id,
+          folderId: folder.id,
+          count: visible.length,
+          highlight,
+          latest: latestRow ? { id: latestRow.id, subject: latestRow.subject, fromName: latestRow.from_name, fromAddr: latestRow.from_addr } : undefined,
+        });
+      } else {
+        emit({ type: "messages:new", accountId: this.id, folderId: folder.id, count: 0 });
+      }
     } else {
       emit({ type: "messages:changed", accountId: this.id, folderId: folder.id });
     }
@@ -315,7 +369,7 @@ class AccountWorker {
       this.queueInboxSync();
       return this.inboxSyncing ?? undefined;
     }
-    await this.withFolder(folder.path, (c) => this.syncSelected(c, folder, FOLDER_LIMIT, false));
+    await this.withFolder(folder.path, (c) => this.syncSelected(c, folder, this.folderLimit, false));
   }
 
   /**
@@ -323,6 +377,7 @@ class AccountWorker {
    * 연결이 끊긴 상태면 즉시 재연결한다.
    */
   async syncNow(folderId?: number) {
+    log(this.id, "info", "수동 동기화");
     if (!this.idleClient?.usable) {
       this.reconnectNow();
       return;
@@ -478,6 +533,12 @@ class SyncManager {
     const results = await Promise.allSettled(targets.map((w) => w!.syncNow(folderId)));
     const failed = results.filter((r): r is PromiseRejectedResult => r.status === "rejected");
     return { total: targets.length, failed: failed.map((f) => errMsg(f.reason)) };
+  }
+
+  reconnectAccount(accountId: number) {
+    const w = this.workers.get(accountId);
+    if (w) w.reconnectNow();
+    else void this.restartAccount(accountId);
   }
 
   reconnectAll() {

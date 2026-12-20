@@ -8,7 +8,7 @@ import { ICON_STROKE } from "./ui";
 
 const BASE_STYLE = `
   html { background: #ffffff; color: #23211e; overflow-x: auto; overflow-y: hidden; }
-  body { margin: 0; padding: 2px; font-family: "Pretendard Variable", Pretendard, -apple-system, BlinkMacSystemFont,
+  body { margin: 0; padding: 2px; font-family: "IBM Plex Sans KR", -apple-system, BlinkMacSystemFont,
     "Apple SD Gothic Neo", "Noto Sans KR", sans-serif; font-size: 14.5px; line-height: 1.65;
     word-break: keep-all; overflow-wrap: anywhere; -webkit-font-smoothing: antialiased; }
   img { max-width: 100%; height: auto; }

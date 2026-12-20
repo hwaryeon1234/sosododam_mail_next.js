@@ -1,7 +1,7 @@
 "use client";
 
 import { X, type LucideIcon } from "lucide-react";
-import { useEffect, type ButtonHTMLAttributes, type ReactNode } from "react";
+import { useEffect, useRef, useState, type ButtonHTMLAttributes, type ReactNode } from "react";
 
 export function cx(...c: (string | false | null | undefined)[]) {
   return c.filter(Boolean).join(" ");
@@ -61,6 +61,41 @@ export function Button({
   );
 }
 
+/**
+ * 열림/닫힘 트랜지션용: open이 false가 돼도 애니메이션이 끝날 때까지 마운트를 유지.
+ * visible은 첫 프레임 뒤에 true가 되어 CSS 트랜지션이 실행된다.
+ */
+export function useMountTransition(open: boolean, ms = 180) {
+  const [mounted, setMounted] = useState(open);
+  const [visible, setVisible] = useState(false);
+  useEffect(() => {
+    if (open) {
+      setMounted(true);
+      let raf2 = 0;
+      const raf1 = requestAnimationFrame(() => {
+        raf2 = requestAnimationFrame(() => setVisible(true));
+      });
+      return () => {
+        cancelAnimationFrame(raf1);
+        cancelAnimationFrame(raf2);
+      };
+    }
+    setVisible(false);
+    const t = setTimeout(() => setMounted(false), ms);
+    return () => clearTimeout(t);
+  }, [open, ms]);
+  return { mounted, visible };
+}
+
+/** 모달 배경·패널 트랜지션 클래스 (fade + scale) */
+export const backdropAnim = (visible: boolean) =>
+  cx("transition-opacity duration-200 ease-out motion-reduce:transition-none", visible ? "opacity-100" : "opacity-0");
+export const panelAnim = (visible: boolean) =>
+  cx(
+    "transition-[opacity,transform] duration-200 ease-out motion-reduce:transition-none",
+    visible ? "scale-100 opacity-100" : "scale-[0.96] opacity-0",
+  );
+
 export function Modal({
   open,
   onClose,
@@ -68,30 +103,56 @@ export function Modal({
   children,
   width = 560,
   footer,
+  dismissible = true,
 }: {
   open: boolean;
+  /** 닫기 요청 (X 버튼·Esc·배경 클릭). 변경사항 확인은 부모가 처리 */
   onClose: () => void;
   title: string;
   children: ReactNode;
   width?: number;
   footer?: ReactNode;
+  /** false면 배경 클릭으로 닫히지 않음 (X·취소·Esc만) */
+  dismissible?: boolean;
 }) {
+  const { mounted, visible } = useMountTransition(open);
+  const [nudge, setNudge] = useState(false);
+  const onCloseRef = useRef(onClose);
+  onCloseRef.current = onClose;
   useEffect(() => {
     if (!open) return;
-    const onKey = (e: KeyboardEvent) => e.key === "Escape" && onClose();
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key !== "Escape" || e.defaultPrevented) return;
+      e.preventDefault();
+      onCloseRef.current();
+    };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [open, onClose]);
-  if (!open) return null;
+  }, [open]);
+  if (!mounted) return null;
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-[rgba(35,33,30,0.28)] p-6" onMouseDown={onClose}>
+    <div
+      className={cx("fixed inset-0 z-50 flex items-center justify-center bg-[rgba(35,33,30,0.28)] p-6", backdropAnim(visible))}
+      onMouseDown={(e) => {
+        if (e.target !== e.currentTarget) return;
+        if (dismissible) onClose();
+        else {
+          // 실수로 닫히지 않음을 알려 주는 짧은 흔들림
+          setNudge(true);
+          setTimeout(() => setNudge(false), 160);
+        }
+      }}
+    >
       <div
         role="dialog"
         aria-modal="true"
         aria-label={title}
-        className="flex max-h-full w-full flex-col overflow-hidden rounded-[18px] bg-paper shadow-pop"
+        className={cx(
+          "flex max-h-full w-full flex-col overflow-hidden rounded-[18px] bg-paper shadow-pop",
+          panelAnim(visible),
+          nudge && "scale-[1.01]",
+        )}
         style={{ maxWidth: width }}
-        onMouseDown={(e) => e.stopPropagation()}
       >
         <div className="flex items-center justify-between border-b border-line px-6 py-4">
           <h2 className="text-[16px] font-semibold">{title}</h2>
@@ -99,6 +160,66 @@ export function Modal({
         </div>
         <div className="scroll-thin min-h-0 flex-1 overflow-y-auto">{children}</div>
         {footer && <div className="flex items-center justify-end gap-2 border-t border-line bg-sand px-6 py-3.5">{footer}</div>}
+      </div>
+    </div>
+  );
+}
+
+export interface ConfirmAction {
+  label: string;
+  variant?: "primary" | "secondary" | "danger" | "ghost";
+  onClick: () => void;
+}
+
+/** 확인창 (브라우저 confirm 대신 앱 디자인). Esc·배경 클릭 = 취소 */
+export function ConfirmDialog({
+  open,
+  title,
+  message,
+  actions,
+  onCancel,
+}: {
+  open: boolean;
+  title: string;
+  message?: ReactNode;
+  actions: ConfirmAction[];
+  onCancel: () => void;
+}) {
+  const { mounted, visible } = useMountTransition(open, 150);
+  const onCancelRef = useRef(onCancel);
+  onCancelRef.current = onCancel;
+  useEffect(() => {
+    if (!open) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        e.preventDefault();
+        e.stopPropagation();
+        onCancelRef.current();
+      }
+    };
+    // 캡처 단계에서 처리해 뒤쪽 모달의 Esc 처리보다 먼저 실행
+    window.addEventListener("keydown", onKey, true);
+    return () => window.removeEventListener("keydown", onKey, true);
+  }, [open]);
+  if (!mounted) return null;
+  return (
+    <div
+      className={cx("fixed inset-0 z-[70] flex items-center justify-center bg-[rgba(35,33,30,0.32)] p-6", backdropAnim(visible))}
+      onMouseDown={(e) => e.target === e.currentTarget && onCancel()}
+    >
+      <div role="alertdialog" aria-modal="true" aria-label={title} className={cx("w-full max-w-[400px] rounded-[18px] bg-paper p-6 shadow-pop", panelAnim(visible))}>
+        <h3 className="text-[16px] font-semibold text-strong">{title}</h3>
+        {message && <div className="mt-2 text-[13.5px] leading-relaxed text-ink-2">{message}</div>}
+        <div className="mt-6 flex flex-wrap justify-end gap-2">
+          <Button variant="ghost" onClick={onCancel}>
+            취소
+          </Button>
+          {actions.map((a) => (
+            <Button key={a.label} variant={a.variant ?? "secondary"} onClick={a.onClick} autoFocus={a.variant === "primary"}>
+              {a.label}
+            </Button>
+          ))}
+        </div>
       </div>
     </div>
   );
@@ -123,7 +244,7 @@ export interface ToastItem {
   id: number;
   text: string;
   sub?: string;
-  tone?: "default" | "error";
+  tone?: "default" | "error" | "highlight";
   action?: { label: string; onClick: () => void };
 }
 
@@ -135,7 +256,7 @@ export function Toasts({ items, onDismiss }: { items: ToastItem[]; onDismiss: (i
           key={t.id}
           className={cx(
             "toast-in pointer-events-auto flex items-start gap-3 rounded-[14px] border bg-paper px-4 py-3 shadow-pop",
-            t.tone === "error" ? "border-[#efd3cf]" : "border-line",
+            t.tone === "error" ? "border-[#efd3cf]" : t.tone === "highlight" ? "border-l-4 border-accent border-y-line border-r-line" : "border-line",
           )}
         >
           <div className="min-w-0 flex-1">

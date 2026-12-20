@@ -195,7 +195,8 @@ async function buildMail(input: SendInput, c: AccountCredentials): Promise<Mail.
   }));
   if (input.forwardAttachmentsFrom) attachments.push(...(await sourceAttachments(input.accountId, input.forwardAttachmentsFrom)));
   return {
-    from: { name: c.name, address: c.email },
+    from: { name: c.fromName, address: c.email },
+    replyTo: c.replyTo || undefined,
     to: input.to || undefined,
     cc: input.cc || undefined,
     bcc: input.bcc || undefined,

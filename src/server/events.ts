@@ -1,12 +1,22 @@
 import { EventEmitter } from "node:events";
-import type { AccountStatus } from "@/lib/types";
+import type { AccountStatus, SyncLogEntry } from "@/lib/types";
 
 export type ServerEvent =
   | { type: "status"; accounts: AccountStatus[] }
-  | { type: "messages:new"; accountId: number; folderId: number; count: number; latest?: { id: number; subject: string; fromName: string; fromAddr: string } }
+  | {
+      type: "messages:new";
+      accountId: number;
+      folderId: number;
+      count: number;
+      latest?: { id: number; subject: string; fromName: string; fromAddr: string };
+      /** 알림 강조 규칙에 걸린 메일이 있으면 true */
+      highlight?: boolean;
+    }
   | { type: "messages:changed"; accountId: number; folderId?: number }
   | { type: "folders:changed"; accountId: number }
-  | { type: "accounts:changed" };
+  | { type: "accounts:changed" }
+  | { type: "log"; entry: SyncLogEntry }
+  | { type: "notify:test"; id: string; highlight: boolean; sentAt: number };
 
 
 const g = globalThis as unknown as { __mailBus?: EventEmitter };
@@ -16,4 +26,21 @@ bus.setMaxListeners(200);
 
 export function emit(ev: ServerEvent) {
   bus.emit("event", ev);
+}
+
+// ───────── 동기화 로그 (메모리 링 버퍼, 최근 300건) ─────────
+const gl = globalThis as unknown as { __mailLogs?: SyncLogEntry[]; __mailLogSeq?: number };
+const logs: SyncLogEntry[] = gl.__mailLogs ?? (gl.__mailLogs = []);
+
+export function log(accountId: number | null, level: SyncLogEntry["level"], message: string) {
+  gl.__mailLogSeq = (gl.__mailLogSeq ?? 0) + 1;
+  const entry: SyncLogEntry = { id: gl.__mailLogSeq, ts: Date.now(), accountId, level, message };
+  logs.push(entry);
+  if (logs.length > 300) logs.splice(0, logs.length - 300);
+  emit({ type: "log", entry });
+  if (level === "error") console.warn(`[sync:${accountId ?? "-"}] ${message}`);
+}
+
+export function recentLogs(accountId?: number): SyncLogEntry[] {
+  return accountId ? logs.filter((l) => l.accountId === accountId) : [...logs];
 }

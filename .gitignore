@@ -6,4 +6,4 @@ next-env.d.ts
 .env*.local
 .env
 # 로컬 메일 캐시 DB와 암호화 키 (절대 커밋 금지)
-data/
+/data/

@@ -1,0 +1,144 @@
+"use client";
+
+import { Activity, ArrowLeft, BookUser, Database, ListFilter, Users, type LucideIcon } from "lucide-react";
+import { useRouter } from "next/navigation";
+import { useCallback, useEffect, useRef, useState } from "react";
+import { ConfirmDialog, ICON_STROKE, Toasts, cx, type ToastItem } from "../ui";
+import AccountsTab from "./AccountsTab";
+import ContactsTab from "./ContactsTab";
+import DataTab from "./DataTab";
+import RulesTab from "./RulesTab";
+import SyncTab from "./SyncTab";
+
+type TabKey = "accounts" | "contacts" | "rules" | "sync" | "data";
+
+const TABS: { key: TabKey; label: string; desc: string; icon: LucideIcon }[] = [
+  { key: "accounts", label: "계정 관리", desc: "계정 순서, 보내는 사람 이름·회신 주소, 서명, 동기화 개수를 관리합니다.", icon: Users },
+  { key: "contacts", label: "주소록", desc: "주고받은 메일에서 모은 연락처와 직접 추가한 연락처, 차단한 발신자를 관리합니다.", icon: BookUser },
+  { key: "rules", label: "필터·알림 규칙", desc: "보낸 사람이나 제목 조건에 따라 새 메일을 자동으로 정리하고 알림 방식을 정합니다.", icon: ListFilter },
+  { key: "sync", label: "동기화 상태", desc: "계정별 실시간(IDLE) 연결 상태와 최근 재연결·오류 기록을 확인합니다.", icon: Activity },
+  { key: "data", label: "데이터·캐시", desc: "이 기기에 저장된 메일 데이터 용량을 확인하고 캐시와 검색 인덱스를 관리합니다.", icon: Database },
+];
+
+export interface SettingsCtx {
+  toast: (text: string, tone?: ToastItem["tone"]) => void;
+  /** 저장하지 않은 변경이 있으면 탭 이동·나가기 전에 확인 */
+  setDirty: (dirty: boolean) => void;
+}
+
+export default function SettingsApp() {
+  const router = useRouter();
+  const [tab, setTab] = useState<TabKey>("accounts");
+  const [toasts, setToasts] = useState<ToastItem[]>([]);
+  const [pending, setPending] = useState<(() => void) | null>(null);
+  const dirty = useRef(false);
+
+  useEffect(() => {
+    const fromHash = () => {
+      const h = window.location.hash.slice(1) as TabKey;
+      if (TABS.some((t) => t.key === h)) setTab(h);
+    };
+    fromHash();
+    window.addEventListener("hashchange", fromHash);
+    // 저장하지 않은 변경이 있을 때 창 닫기/새로고침 경고
+    const onBeforeUnload = (e: BeforeUnloadEvent) => {
+      if (dirty.current) e.preventDefault();
+    };
+    window.addEventListener("beforeunload", onBeforeUnload);
+    return () => {
+      window.removeEventListener("hashchange", fromHash);
+      window.removeEventListener("beforeunload", onBeforeUnload);
+    };
+  }, []);
+
+  const seq = useRef(1);
+  const toast = useCallback((text: string, tone: ToastItem["tone"] = "default") => {
+    const id = seq.current++;
+    setToasts((t) => [...t.slice(-3), { id, text, tone }]);
+    setTimeout(() => setToasts((t) => t.filter((x) => x.id !== id)), tone === "error" ? 7000 : 4000);
+  }, []);
+  const setDirty = useCallback((d: boolean) => {
+    dirty.current = d;
+  }, []);
+
+  const guard = (fn: () => void) => {
+    if (dirty.current) setPending(() => fn);
+    else fn();
+  };
+  const goTab = (key: TabKey) =>
+    guard(() => {
+      dirty.current = false;
+      setTab(key);
+      history.replaceState(null, "", `#${key}`);
+    });
+
+  const ctx: SettingsCtx = { toast, setDirty };
+  const current = TABS.find((t) => t.key === tab)!;
+
+  return (
+    <div className="flex h-screen w-screen overflow-hidden bg-paper">
+      <aside className="flex w-[248px] shrink-0 flex-col border-r border-line bg-sand">
+        <div className="px-4 pt-5 pb-2">
+          <button
+            onClick={() => guard(() => router.push("/"))}
+            className="label inline-flex h-9 items-center gap-1.5 rounded-[10px] px-2.5 text-[13.5px] text-ink-2 hover:bg-sand-2 hover:text-strong"
+          >
+            <ArrowLeft size={16} strokeWidth={ICON_STROKE} />
+            메일로 돌아가기
+          </button>
+          <h1 className="mt-4 px-2.5 text-[19px] font-bold tracking-tight text-strong">설정</h1>
+        </div>
+        <nav className="flex-1 px-3 py-2" aria-label="설정 메뉴">
+          {TABS.map((t) => (
+            <button
+              key={t.key}
+              onClick={() => goTab(t.key)}
+              aria-current={tab === t.key ? "page" : undefined}
+              className={cx(
+                "mb-0.5 flex h-10 w-full items-center gap-2.5 rounded-[10px] px-3 text-left text-[14px] transition-colors",
+                tab === t.key ? "bg-sand-3 font-semibold text-strong" : "text-body hover:bg-sand-2 hover:text-strong",
+              )}
+            >
+              <t.icon size={17} strokeWidth={ICON_STROKE} />
+              {t.label}
+            </button>
+          ))}
+        </nav>
+      </aside>
+
+      <main className="scroll-thin min-w-0 flex-1 overflow-y-auto">
+        <div className="mx-auto max-w-[1040px] px-10 pt-9 pb-20">
+          <header className="mb-7">
+            <h2 className="text-[22px] font-bold tracking-tight text-strong">{current.label}</h2>
+            <p className="mt-1.5 text-[13.5px] text-ink-2">{current.desc}</p>
+          </header>
+          {tab === "accounts" && <AccountsTab ctx={ctx} />}
+          {tab === "contacts" && <ContactsTab ctx={ctx} />}
+          {tab === "rules" && <RulesTab ctx={ctx} />}
+          {tab === "sync" && <SyncTab ctx={ctx} />}
+          {tab === "data" && <DataTab ctx={ctx} />}
+        </div>
+      </main>
+
+      <ConfirmDialog
+        open={!!pending}
+        title="저장하지 않은 변경사항이 있습니다"
+        message="이 화면을 떠나면 변경한 내용이 사라집니다."
+        actions={[
+          {
+            label: "저장하지 않고 이동",
+            variant: "danger",
+            onClick: () => {
+              const fn = pending;
+              setPending(null);
+              dirty.current = false;
+              fn?.();
+            },
+          },
+        ]}
+        onCancel={() => setPending(null)}
+      />
+      <Toasts items={toasts} onDismiss={(id) => setToasts((t) => t.filter((x) => x.id !== id))} />
+    </div>
+  );
+}

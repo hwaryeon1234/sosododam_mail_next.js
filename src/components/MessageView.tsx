@@ -22,13 +22,13 @@ import {
   Star,
   Trash2,
 } from "lucide-react";
-import { useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import { attachmentUrl } from "@/lib/api";
 import { addressList, displayName, escapeHtml, fileSize, formatAddress, initials, longDate } from "@/lib/format";
 import type { AccountDTO, AttachmentDTO, FolderDTO, MessageDetail } from "@/lib/types";
 import { folderIcon, folderLabel } from "./folderIcon";
 import HtmlFrame from "./HtmlFrame";
-import { Avatar, ColorDot, ICON_STROKE, IconButton, cx } from "./ui";
+import { Avatar, ColorDot, ICON_STROKE, IconButton, backdropAnim, cx, panelAnim, useMountTransition } from "./ui";
 
 export type ComposeMode = "reply" | "replyAll" | "forward" | "draft";
 
@@ -319,9 +319,16 @@ function isPreviewable(a: AttachmentDTO) {
 }
 
 /** PDF·이미지 첨부 미리보기 모달 */
-function AttachmentPreview({ messageId, att, onClose }: { messageId: number; att: AttachmentDTO; onClose: () => void }) {
+function AttachmentPreview({ messageId, att, onClose: onClosed }: { messageId: number; att: AttachmentDTO; onClose: () => void }) {
   const url = attachmentUrl(messageId, att.id, true);
   const isImg = PREVIEW_IMAGE.test(att.contentType);
+  // 닫힘 트랜지션이 끝난 뒤 언마운트
+  const [closing, setClosing] = useState(false);
+  const { visible } = useMountTransition(!closing);
+  const onClose = useCallback(() => {
+    setClosing(true);
+    setTimeout(onClosed, 180);
+  }, [onClosed]);
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if (e.key === "Escape") {
@@ -333,12 +340,12 @@ function AttachmentPreview({ messageId, att, onClose }: { messageId: number; att
     return () => window.removeEventListener("keydown", onKey, true);
   }, [onClose]);
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-[rgba(35,33,30,0.45)] p-6" onMouseDown={onClose}>
+    <div className={cx("fixed inset-0 z-50 flex items-center justify-center bg-[rgba(35,33,30,0.45)] p-6", backdropAnim(visible))} onMouseDown={onClose}>
       <div
         role="dialog"
         aria-modal="true"
         aria-label={`${att.filename} 미리보기`}
-        className="flex h-full max-h-[92vh] w-full max-w-[1100px] flex-col overflow-hidden rounded-[18px] bg-paper shadow-pop"
+        className={cx("flex h-full max-h-[92vh] w-full max-w-[1100px] flex-col overflow-hidden rounded-[18px] bg-paper shadow-pop", panelAnim(visible))}
         onMouseDown={(e) => e.stopPropagation()}
       >
         <div className="flex h-14 shrink-0 items-center gap-2 border-b border-line px-4">
