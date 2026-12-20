@@ -5,7 +5,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { api } from "@/lib/api";
 import { draftFrom, draftFromSaved, newDraft, type ComposeDraft } from "@/lib/compose";
 import { showDesktopNotification } from "@/lib/notify";
-import type { AccountDTO, AccountStatus, FolderDTO, MessageAction, MessageDetail, MessageSummary } from "@/lib/types";
+import type { AccountDTO, AccountStatus, FolderDTO, MessageAction, MessageDetail, MessageSummary, ThreadMessage } from "@/lib/types";
 import AccountManager from "./AccountManager";
 import Composer from "./Composer";
 import { folderLabel } from "./folderIcon";
@@ -64,6 +64,9 @@ export default function MailApp({ authEnabled = false, initialAppName }: { authE
   const [detail, setDetail] = useState<MessageDetail | null>(null);
   const [detailLoading, setDetailLoading] = useState(false);
   const [detailError, setDetailError] = useState<string | null>(null);
+  // 대화 묶어 보기
+  const [threadMode, setThreadMode] = useState(true);
+  const [thread, setThread] = useState<ThreadMessage[] | null>(null);
 
   const [draft, setDraft] = useState<ComposeDraft | null>(null);
   const [manager, setManager] = useState<{ open: boolean; mode: "list" | "new" }>({ open: false, mode: "list" });
@@ -104,9 +107,10 @@ export default function MailApp({ authEnabled = false, initialAppName }: { authE
       account: scope.startsWith("unified") ? accountFilter ?? undefined : undefined,
       q: debouncedQuery.trim() || undefined,
       filter: filter === "all" ? undefined : filter,
+      threads: threadMode ? 1 : undefined,
       ...extra,
     }),
-    [scope, accountFilter, debouncedQuery, filter],
+    [scope, accountFilter, debouncedQuery, filter, threadMode],
   );
 
   const listReq = useRef(0);
@@ -166,6 +170,7 @@ export default function MailApp({ authEnabled = false, initialAppName }: { authE
     })();
     api.status().then(setStatuses).catch(() => {});
     setBlockRemote(localStorage.getItem("mail.blockRemoteImages") === "1");
+    setThreadMode(localStorage.getItem("mail.threads") !== "0");
   }, [loadAccounts]);
 
   // 폴더를 열면 서버와 즉시 동기화 (INBOX 외 폴더는 주기 동기화이므로)
@@ -273,12 +278,29 @@ export default function MailApp({ authEnabled = false, initialAppName }: { authE
 
   // ───────── 메일 상세 ─────────
   const detailReq = useRef(0);
+  const itemsRef = useRef(items);
+  itemsRef.current = items;
   useEffect(() => {
     if (selectedId == null) {
       setDetail(null);
+      setThread(null);
       setDetailError(null);
       return;
     }
+    // 대화 묶어 보기: 대화 전체를 받아 오고 안 읽은 메일은 모두 읽음 처리
+    const item = itemsRef.current.find((m) => m.id === selectedId);
+    if (threadMode && item && (item.threadCount ?? 1) > 1) {
+      const reqT = detailReq.current + 1;
+      api
+        .thread(selectedId)
+        .then((list) => {
+          if (reqT !== detailReq.current) return;
+          setThread(list);
+          const unread = list.filter((m) => !m.seen && m.id !== selectedId).map((m) => m.id);
+          if (unread.length) api.action(unread, "seen").catch(() => {});
+        })
+        .catch(() => setThread(null));
+    } else setThread(null);
     const reqId = ++detailReq.current;
     setDetailLoading(true);
     setDetailError(null);
@@ -289,7 +311,7 @@ export default function MailApp({ authEnabled = false, initialAppName }: { authE
         setDetail({ ...d, seen: true });
         // 읽음 처리는 별도 POST (GET에 부작용을 두지 않음)
         if (!d.seen) api.action([d.id], "seen").catch(() => {});
-        setItems((cur) => cur.map((m) => (m.id === d.id ? { ...m, seen: true, snippet: m.snippet || d.text?.slice(0, 200) || "" } : m)));
+        setItems((cur) => cur.map((m) => (m.id === d.id ? { ...m, seen: true, threadUnread: 0, snippet: m.snippet || d.text?.slice(0, 200) || "" } : m)));
       })
       .catch((e) => {
         if (reqId !== detailReq.current) return;
@@ -297,7 +319,23 @@ export default function MailApp({ authEnabled = false, initialAppName }: { authE
         setDetailError((e as Error).message);
       })
       .finally(() => reqId === detailReq.current && setDetailLoading(false));
-  }, [selectedId]);
+  }, [selectedId, threadMode]);
+
+  // 보고 있는 대화의 메일 수가 바뀌면(내 답장이 보낸편지함에 추가 등) 대화를 다시 불러옴
+  const selCount = items.find((m) => m.id === selectedId)?.threadCount;
+  useEffect(() => {
+    if (!threadMode || selectedId == null || !thread || !selCount || selCount === thread.length) return;
+    api.thread(selectedId).then(setThread).catch(() => {});
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [selCount]);
+
+  // 보고 있는 대화에 새 메일이 와서 대표 메일이 바뀌면 선택을 따라감
+  useEffect(() => {
+    if (!threadMode || selectedId == null || !detail?.threadId) return;
+    if (items.some((m) => m.id === selectedId)) return;
+    const same = items.find((m) => m.threadId === detail.threadId);
+    if (same) setSelectedId(same.id);
+  }, [items, selectedId, detail, threadMode]);
 
   // 목록의 최신 플래그를 상세에 반영
   const shownDetail = useMemo(() => {
@@ -344,21 +382,31 @@ export default function MailApp({ authEnabled = false, initialAppName }: { authE
         }
       } else {
         const patch: Partial<MessageSummary> =
-          action === "seen" ? { seen: true } : action === "unseen" ? { seen: false } : action === "flag" ? { flagged: true } : { flagged: false };
+          action === "seen"
+            ? { seen: true, threadUnread: 0 }
+            : action === "unseen"
+              ? { seen: false }
+              : action === "flag"
+                ? { flagged: true, threadFlagged: true }
+                : { flagged: false };
         setItems((cur) => cur.map((m) => (ids.includes(m.id) ? { ...m, ...patch } : m)));
       }
       try {
-        const res = await api.action(ids, action, targetFolderId);
+        // 대화 묶어 보기에서는 같은 폴더의 대화 전체에 적용 (별표는 대표 메일만)
+        const expand = threadMode && action !== "flag" && action !== "unflag";
+        const res = await api.action(ids, action, targetFolderId, expand);
         const n = ids.length;
+        // 대화 묶어 보기에서는 '대화' 단위로 안내
+        const what = expand ? (n > 1 ? `대화 ${n}개를` : "대화를") : n > 1 ? `메일 ${n}통을` : "메일을";
         const text =
           action === "delete"
-            ? n > 1 ? `메일 ${n}통을 삭제했습니다.` : "메일을 삭제했습니다."
+            ? `${what} 삭제했습니다.`
             : action === "archive"
-              ? n > 1 ? `메일 ${n}통을 보관함으로 옮겼습니다.` : "보관함으로 옮겼습니다."
+              ? `${what} 보관함으로 옮겼습니다.`
               : action === "move"
-                ? n > 1 ? `메일 ${n}통을 이동했습니다.` : "메일을 이동했습니다."
+                ? `${what} 이동했습니다.`
                 : action === "spam"
-                  ? n > 1 ? `메일 ${n}통을 스팸편지함으로 옮겼습니다.` : "스팸편지함으로 옮겼습니다."
+                  ? `${what} 스팸편지함으로 옮겼습니다.`
                   : null;
         if (text) {
           if (res.undoId) {
@@ -372,7 +420,7 @@ export default function MailApp({ authEnabled = false, initialAppName }: { authE
         void refreshList();
       }
     },
-    [items, selectedId, toast, refreshList, doUndo],
+    [items, selectedId, toast, refreshList, doUndo, threadMode],
   );
 
   const openCompose = useCallback(
@@ -395,6 +443,22 @@ export default function MailApp({ authEnabled = false, initialAppName }: { authE
     },
     [accounts, shownDetail, accountMap, accountFilter, scope, folders],
   );
+
+  /** 대화 안의 특정 메일에 답장·전달·이어 쓰기 */
+  const composeFor = useCallback(
+    (mode: ComposeMode, d: MessageDetail) => {
+      setDraft(mode === "draft" ? draftFromSaved(d) : draftFrom(mode, d, accountMap.get(d.accountId)));
+    },
+    [accountMap],
+  );
+
+  const toggleThreads = () => {
+    const next = !threadMode;
+    setThreadMode(next);
+    localStorage.setItem("mail.threads", next ? "1" : "0");
+    setSelectedId(null);
+    toast(next ? "대화별로 묶어서 봅니다." : "메일을 한 통씩 봅니다.");
+  };
 
   // ───────── 키보드 단축키 ─────────
   useEffect(() => {
@@ -631,6 +695,8 @@ export default function MailApp({ authEnabled = false, initialAppName }: { authE
         onMenu={() => setDrawer(true)}
         title={title}
         subtitle={subtitle}
+        threadMode={threadMode}
+        onToggleThreads={toggleThreads}
         header={
           <SyncBadge
             statuses={statuses}
@@ -659,7 +725,10 @@ export default function MailApp({ authEnabled = false, initialAppName }: { authE
         onSelect={(m) => setSelectedId(m.id)}
         onLoadMore={loadMore}
         onToggleFlag={(m) => void runAction([m.id], m.flagged ? "unflag" : "flag")}
-        onToggleSeen={(m) => void runAction([m.id], m.seen ? "unseen" : "seen")}
+        onToggleSeen={(m) => {
+          const unread = threadMode && (m.threadCount ?? 1) > 1 ? (m.threadUnread ?? 0) > 0 : !m.seen;
+          void runAction([m.id], unread ? "seen" : "unseen");
+        }}
         onDelete={(m) => void runAction([m.id], "delete")}
         searchRef={searchRef}
         folders={folders}
@@ -677,6 +746,8 @@ export default function MailApp({ authEnabled = false, initialAppName }: { authE
         folders={folders}
         blockRemote={blockRemote}
         onCompose={(mode) => openCompose(mode)}
+        thread={threadMode ? thread : null}
+        onComposeFor={composeFor}
         onBack={() => setSelectedId(null)}
         onAction={(action, target) => shownDetail && void runAction([shownDetail.id], action, target)}
       />

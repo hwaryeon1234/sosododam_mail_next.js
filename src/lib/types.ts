@@ -81,6 +81,22 @@ export interface MessageSummary {
   answered: boolean;
   hasAttachments: boolean;
   snippet: string;
+  threadId?: string | null;
+  /** 대화 묶어 보기: 대화의 메일 수(같은 메일의 폴더 사본은 1통으로) */
+  threadCount?: number;
+  /** 대화 안의 안 읽은 메일 수 */
+  threadUnread?: number;
+  /** 대화 참여자(보낸 사람) 이름, 오래된 순. 내 계정은 "나" */
+  participants?: string[];
+  /** 대화 안에 별표 메일이 있는지 */
+  threadFlagged?: boolean;
+  threadAttachments?: boolean;
+}
+
+/** 대화 보기의 메일 한 통 */
+export interface ThreadMessage extends MessageSummary {
+  folderPath: string;
+  folderSpecial: string | null;
 }
 
 export interface AttachmentDTO {
