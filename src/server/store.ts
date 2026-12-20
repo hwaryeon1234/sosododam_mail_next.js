@@ -1,7 +1,8 @@
 import type { FetchMessageObject, ListResponse, MessageStructureObject } from "imapflow";
 import type { ParsedMail } from "mailparser";
 import { db, indexMessage } from "./db";
-import type { Address, AttachmentDTO, FolderDTO, MailboxScope, MessageDetail, MessageSummary, SpecialUse } from "@/lib/types";
+import { assignThread } from "./threads";
+import type { Address, AttachmentDTO, FolderDTO, MailboxScope, MessageDetail, MessageSummary, SpecialUse, ThreadMessage } from "@/lib/types";
 
 // ───────────────────────── Folders ─────────────────────────
 
@@ -241,6 +242,7 @@ export function upsertFetched(accountId: number, folderId: number, msgs: FetchMe
       const id = Number(res.lastInsertRowid);
       added.push(id);
       indexMessage(id);
+      assignThread(id);
     }
   })();
   return added;
@@ -314,12 +316,15 @@ export function storeParsedBody(messageId: number, parsed: ParsedMail) {
     ).run(html, text, snippetFrom(text), refs, realAttachments.length > 0 ? 1 : 0, messageId);
   })();
   indexMessage(messageId);
+  // 본문에서 References를 얻었으면 대화 연결을 다시 확인
+  if (refs) assignThread(messageId);
 }
 
 // ───────────────────────── Messages: read ─────────────────────────
 
 interface MessageRow {
   id: number;
+  thread_id: string | null;
   account_id: number;
   folder_id: number;
   uid: number;
@@ -346,7 +351,7 @@ interface MessageRow {
   text: string | null;
 }
 
-const SUMMARY_COLS = `m.id, m.account_id, m.folder_id, m.subject, m.from_name, m.from_addr, m.to_json, m.date_ms, m.uid, m.seen,
+const SUMMARY_COLS = `m.id, m.account_id, m.folder_id, m.thread_id, m.subject, m.from_name, m.from_addr, m.to_json, m.date_ms, m.uid, m.seen,
   m.flagged, m.answered, m.has_attachments, m.snippet`;
 
 function toSummary(r: MessageRow): MessageSummary {
@@ -365,6 +370,7 @@ function toSummary(r: MessageRow): MessageSummary {
     answered: !!r.answered,
     hasAttachments: !!r.has_attachments,
     snippet: r.snippet,
+    threadId: r.thread_id ?? null,
   };
 }
 
@@ -387,6 +393,8 @@ export interface ListOptions {
   filter?: "all" | "unread" | "flagged" | "attachments";
   before?: { date: number; uid: number; id: number };
   limit?: number;
+  /** 대화 묶어 보기: 대화마다 범위 안의 가장 최근 메일 한 통 */
+  threads?: boolean;
 }
 
 export function listMessages(opts: ListOptions): { items: MessageSummary[]; hasMore: boolean } {
@@ -429,18 +437,153 @@ export function listMessages(opts: ListOptions): { items: MessageSummary[]; hasM
       params.push(p, p, p, p);
     }
   }
-  if (opts.before) {
-    // 정렬 키 (date_ms, uid, id) 기준 커서
-    const b = opts.before;
-    where.push("(m.date_ms < ? OR (m.date_ms = ? AND (m.uid < ? OR (m.uid = ? AND m.id < ?))))");
-    params.push(b.date, b.date, b.uid, b.uid, b.id);
+  const cursor = opts.before
+    ? {
+        // 정렬 키 (date_ms, uid, id) 기준 커서
+        sql: "(m.date_ms < ? OR (m.date_ms = ? AND (m.uid < ? OR (m.uid = ? AND m.id < ?))))",
+        params: [opts.before.date, opts.before.date, opts.before.uid, opts.before.uid, opts.before.id],
+      }
+    : null;
+
+  if (opts.threads) {
+    // 범위 안 메일을 대화별로 묶어 가장 최근 한 통만 대표로 (커서는 대표 메일 기준)
+    const sql = `WITH scoped AS (
+        SELECT m.id, COALESCE(m.thread_id, 'm' || m.id) AS tkey,
+               ROW_NUMBER() OVER (PARTITION BY COALESCE(m.thread_id, 'm' || m.id) ORDER BY m.date_ms DESC, m.uid DESC, m.id DESC) AS rn
+          FROM messages m ${join}
+          ${where.length ? "WHERE " + where.join(" AND ") : ""}
+      )
+      SELECT ${SUMMARY_COLS} FROM scoped s JOIN messages m ON m.id = s.id
+       WHERE s.rn = 1 ${cursor ? "AND " + cursor.sql : ""}
+       ORDER BY m.date_ms DESC, m.uid DESC, m.id DESC LIMIT ${limit + 1}`;
+    const rows = db().prepare(sql).all(...params, ...(cursor?.params ?? [])) as MessageRow[];
+    const items = rows.slice(0, limit).map(toSummary);
+    attachThreadStats(items);
+    return { items, hasMore: rows.length > limit };
   }
 
+  if (cursor) {
+    where.push(cursor.sql);
+    params.push(...cursor.params);
+  }
   const sql = `SELECT ${SUMMARY_COLS} FROM messages m ${join}
     ${where.length ? "WHERE " + where.join(" AND ") : ""}
     ORDER BY m.date_ms DESC, m.uid DESC, m.id DESC LIMIT ${limit + 1}`;
   const rows = db().prepare(sql).all(...params) as MessageRow[];
   return { items: rows.slice(0, limit).map(toSummary), hasMore: rows.length > limit };
+}
+
+interface ThreadMemberRow {
+  id: number;
+  account_id: number;
+  folder_id: number;
+  thread_id: string;
+  message_id: string | null;
+  from_name: string;
+  from_addr: string;
+  seen: number;
+  flagged: number;
+  has_attachments: number;
+  date_ms: number;
+  special_use: string | null;
+}
+
+/** 휴지통·스팸은 대화에서 제외 (대표 메일이 그 폴더에 있으면 포함) */
+function threadMembers(threadIds: string[]): ThreadMemberRow[] {
+  if (!threadIds.length) return [];
+  return db()
+    .prepare(
+      `SELECT m.id, m.account_id, m.folder_id, m.thread_id, m.message_id, m.from_name, m.from_addr, m.seen, m.flagged,
+              m.has_attachments, m.date_ms, f.special_use
+         FROM messages m JOIN folders f ON f.id = m.folder_id
+        WHERE m.thread_id IN (SELECT value FROM json_each(?))
+        ORDER BY m.date_ms ASC, m.id ASC`,
+    )
+    .all(JSON.stringify(threadIds)) as ThreadMemberRow[];
+}
+
+const HIDDEN_IN_THREAD = new Set(["\\Trash", "\\Junk"]);
+
+/** 같은 메일의 폴더 사본(Gmail '전체 메일' 등)은 한 통으로: Message-ID 기준, 대표 폴더 우선 */
+function dedupeMembers(rows: ThreadMemberRow[], preferFolderId?: number): ThreadMemberRow[] {
+  const byKey = new Map<string, ThreadMemberRow>();
+  for (const r of rows) {
+    const key = r.message_id ?? `id:${r.id}`;
+    const cur = byKey.get(key);
+    const score = (x: ThreadMemberRow) => (x.folder_id === preferFolderId ? 3 : x.special_use === "\\All" ? 0 : x.special_use === "\\Sent" ? 2 : 1);
+    if (!cur || score(r) > score(cur)) byKey.set(key, r);
+  }
+  return [...byKey.values()].sort((a, b) => a.date_ms - b.date_ms || a.id - b.id);
+}
+
+function accountEmails(): Map<number, string> {
+  const rows = db().prepare(`SELECT id, lower(email) AS email FROM accounts`).all() as { id: number; email: string }[];
+  return new Map(rows.map((r) => [r.id, r.email]));
+}
+
+function attachThreadStats(items: MessageSummary[]) {
+  const tids = [...new Set(items.map((i) => i.threadId).filter((t): t is string => !!t))];
+  const rows = threadMembers(tids);
+  const emails = accountEmails();
+  const byThread = new Map<string, ThreadMemberRow[]>();
+  for (const r of rows) byThread.set(r.thread_id, [...(byThread.get(r.thread_id) ?? []), r]);
+  for (const it of items) {
+    const all = it.threadId ? byThread.get(it.threadId) ?? [] : [];
+    const visible = dedupeMembers(all.filter((r) => !HIDDEN_IN_THREAD.has(r.special_use ?? "") || r.folder_id === it.folderId), it.folderId);
+    if (visible.length <= 1) {
+      it.threadCount = 1;
+      continue;
+    }
+    const me = emails.get(it.accountId);
+    const names: string[] = [];
+    for (const r of visible) {
+      const n = r.from_addr.toLowerCase() === me ? "나" : r.from_name?.trim() || r.from_addr.split("@")[0];
+      if (!names.includes(n)) names.push(n);
+    }
+    it.threadCount = visible.length;
+    it.threadUnread = visible.filter((r) => !r.seen).length;
+    it.participants = names;
+    it.threadFlagged = visible.some((r) => r.flagged);
+    it.threadAttachments = visible.some((r) => r.has_attachments);
+  }
+}
+
+/**
+ * 대화 보기: 같은 대화의 메일 전체(폴더 가로질러), 오래된 순.
+ * 휴지통·스팸은 대표 메일이 그 폴더에 있을 때만 포함.
+ */
+export function getThread(repId: number): ThreadMessage[] {
+  const rep = getMessageRow(repId);
+  if (!rep) return [];
+  if (!rep.thread_id) return [{ ...toSummary(rep), folderPath: rep.folder_path, folderSpecial: getFolder(rep.folder_id)?.special_use ?? null }];
+  const members = dedupeMembers(
+    threadMembers([rep.thread_id]).filter((r) => !HIDDEN_IN_THREAD.has(r.special_use ?? "") || r.folder_id === rep.folder_id),
+    rep.folder_id,
+  );
+  if (!members.some((m) => m.id === rep.id)) members.push({ ...(rep as unknown as ThreadMemberRow) });
+  const ids = members.map((m) => m.id);
+  const rows = db()
+    .prepare(
+      `SELECT ${SUMMARY_COLS}, f.path AS folder_path, f.special_use FROM messages m JOIN folders f ON f.id = m.folder_id
+        WHERE m.id IN (SELECT value FROM json_each(?)) ORDER BY m.date_ms ASC, m.id ASC`,
+    )
+    .all(JSON.stringify(ids)) as (MessageRow & { folder_path: string; special_use: string | null })[];
+  return rows.map((r) => ({ ...toSummary(r), folderPath: r.folder_path, folderSpecial: r.special_use }));
+}
+
+/**
+ * 대화 단위 작업용: 대표 메일과 같은 대화이면서 같은 폴더에 있는 메일 id.
+ * (받은편지함에서 보관해도 보낸편지함의 내 답장은 그대로)
+ */
+export function expandThreadIds(repIds: number[]): number[] {
+  if (!repIds.length) return [];
+  const reps = db()
+    .prepare(`SELECT id, folder_id, thread_id FROM messages WHERE id IN (SELECT value FROM json_each(?))`)
+    .all(JSON.stringify(repIds)) as { id: number; folder_id: number; thread_id: string | null }[];
+  const out = new Set<number>(repIds);
+  const stmt = db().prepare(`SELECT id FROM messages WHERE thread_id = ? AND folder_id = ?`);
+  for (const r of reps) if (r.thread_id) for (const x of stmt.all(r.thread_id, r.folder_id) as { id: number }[]) out.add(x.id);
+  return [...out];
 }
 
 export function getMessageRow(id: number): (MessageRow & { folder_path: string }) | undefined {

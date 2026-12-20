@@ -3,6 +3,7 @@ import { simpleParser } from "mailparser";
 import { credentialsFromRow, getAccountRow, listAccountRows, type AccountCredentials, type AccountRow } from "./accounts";
 import { emit, log } from "./events";
 import * as store from "./store";
+import { backfillThreads } from "./threads";
 import type { AccountState, AccountStatus } from "@/lib/types";
 
 const INBOX_LIMIT = Number(process.env.SYNC_INBOX_LIMIT || 1000);
@@ -520,6 +521,13 @@ class SyncManager {
   start() {
     if (this.started) return;
     this.started = true;
+    // 대화 정보가 없는 메일(업데이트 직후) 묶기
+    try {
+      const n = backfillThreads();
+      if (n) log(null, "info", `대화 묶기: 메일 ${n}통 정리`);
+    } catch (e) {
+      console.warn("[threads] backfill 실패:", errMsg(e));
+    }
     // 계정마다 300~500ms 시차를 두고 연결 → 초기 동기화·프리페치 부하 분산
     let delay = 0;
     for (const row of listAccountRows()) {

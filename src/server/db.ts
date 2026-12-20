@@ -128,6 +128,8 @@ function migrate(db: Database.Database) {
   addColumn("accounts", "reply_to", "TEXT NOT NULL DEFAULT ''");
   addColumn("accounts", "signature_html", "INTEGER NOT NULL DEFAULT 0");
   addColumn("accounts", "sync_limit", "INTEGER");
+  // v4: 대화 묶기
+  addColumn("messages", "thread_id", "TEXT");
   db.exec(`
     CREATE TABLE IF NOT EXISTS contacts (
       id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -163,6 +165,9 @@ function migrate(db: Database.Database) {
     CREATE INDEX IF NOT EXISTS idx_messages_folder_date ON messages(folder_id, date_ms DESC, uid DESC);
     CREATE INDEX IF NOT EXISTS idx_messages_account_date ON messages(account_id, date_ms DESC, uid DESC);
     CREATE INDEX IF NOT EXISTS idx_messages_date ON messages(date_ms DESC, uid DESC);
+    CREATE INDEX IF NOT EXISTS idx_messages_thread ON messages(thread_id);
+    CREATE INDEX IF NOT EXISTS idx_messages_msgid ON messages(account_id, message_id);
+    CREATE INDEX IF NOT EXISTS idx_messages_irt ON messages(account_id, in_reply_to);
   `);
 }
 

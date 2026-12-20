@@ -1,6 +1,6 @@
 "use client";
 
-import { ArrowDownToLine, Check, CornerUpLeft, Menu, FolderInput, Inbox, Loader2, Mail, MailOpen, Minus, Paperclip, Search, ShieldAlert, Star, Trash2, X } from "lucide-react";
+import { ArrowDownToLine, Check, CornerUpLeft, Menu, MessagesSquare, FolderInput, Inbox, Loader2, Mail, MailOpen, Minus, Paperclip, Search, ShieldAlert, Star, Trash2, X } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { listDate } from "@/lib/format";
 import type { AccountDTO, FolderDTO, MessageAction, MessageSummary } from "@/lib/types";
@@ -90,6 +90,8 @@ export default function MessageList({
   onBulk,
   onFetchOlder,
   onMenu,
+  threadMode,
+  onToggleThreads,
 }: {
   title: string;
   subtitle?: string;
@@ -121,6 +123,8 @@ export default function MessageList({
   onFetchOlder?: () => Promise<{ added: number; remaining: number }>;
   /** 좁은 창에서 사이드바 서랍 열기 */
   onMenu?: () => void;
+  threadMode?: boolean;
+  onToggleThreads?: () => void;
 }) {
   const [older, setOlder] = useState<{ busy: boolean; done: boolean; msg?: string }>({ busy: false, done: false });
   useEffect(() => setOlder({ busy: false, done: false }), [title, subtitle]);
@@ -187,7 +191,23 @@ export default function MessageList({
             <h1 className="truncate text-[19px] font-bold tracking-tight">{title}</h1>
             {subtitle && <div className="mt-0.5 truncate text-[12.5px] text-mute">{subtitle}</div>}
           </div>
-          {header}
+          <div className="flex shrink-0 items-center gap-1">
+            {onToggleThreads && (
+              <button
+                onClick={onToggleThreads}
+                aria-pressed={!!threadMode}
+                title={threadMode ? "대화 묶어 보기 켜짐 (끄려면 클릭)" : "대화 묶어 보기 꺼짐 (켜려면 클릭)"}
+                aria-label="대화 묶어 보기"
+                className={cx(
+                  "inline-flex h-8 w-8 items-center justify-center rounded-full border transition-colors",
+                  threadMode ? "border-accent bg-accent text-white" : "border-line bg-paper text-ink-2 hover:bg-sand hover:text-ink",
+                )}
+              >
+                <MessagesSquare size={14} strokeWidth={ICON_STROKE} />
+              </button>
+            )}
+            {header}
+          </div>
         </div>
         <div className="relative">
           <Search size={16} strokeWidth={ICON_STROKE} className="pointer-events-none absolute top-1/2 left-3 -translate-y-1/2 text-mute" />
@@ -302,6 +322,9 @@ export default function MessageList({
           const acc = accounts.get(m.accountId);
           const selected = m.id === selectedId;
           const isChecked = checked.has(m.id);
+          // 대화 묶어 보기: 대화 안에 안 읽은 메일이 하나라도 있으면 안읽음으로 표시
+          const isThread = !!threadMode && (m.threadCount ?? 1) > 1 && !!m.participants?.length;
+          const unread = isThread ? (m.threadUnread ?? 0) > 0 : !m.seen;
           return (
             <div
               key={m.id}
@@ -317,21 +340,26 @@ export default function MessageList({
               <div className="flex items-center gap-2">
                 <CheckBox state={isChecked ? "on" : "off"} label="메일 선택" onClick={(e) => onToggleCheck(m, e.shiftKey)} />
                 <span className="flex w-2 shrink-0 justify-center">
-                  {!m.seen && <span className="h-2 w-2 rounded-full bg-[#3a73d6]" aria-label="안읽음" />}
+                  {unread && <span className="h-2 w-2 rounded-full bg-[#3a73d6]" aria-label="안읽음" />}
                 </span>
-                <span className={cx("min-w-0 flex-1 truncate text-[14px]", m.seen ? "font-medium text-body" : "font-semibold text-strong")}>
-                  {m.fromName || m.fromAddr || "(보낸 사람 없음)"}
+                <span className={cx("min-w-0 flex-1 truncate text-[14px]", !unread ? "font-medium text-body" : "font-semibold text-strong")}>
+                  {isThread ? m.participants!.slice(-3).join(", ") : m.fromName || m.fromAddr || "(보낸 사람 없음)"}
+                  {isThread && (
+                    <span className="badge ml-1.5 inline-flex h-[18px] min-w-[20px] translate-y-[-1px] items-center justify-center rounded-full bg-sand-3 px-1.5 align-middle text-[11px] font-semibold text-ink-2 tabular-nums">
+                      {m.threadCount}
+                    </span>
+                  )}
                 </span>
                 <span className="badge shrink-0 text-[12px] text-mute tabular-nums group-hover:invisible">{listDate(m.date)}</span>
               </div>
               <div className="mt-0.5 flex items-center gap-2 pl-[44px]">
-                <span className={cx("min-w-0 flex-1 truncate text-[13.5px]", m.seen ? "text-body" : "font-semibold text-strong")}>
+                <span className={cx("min-w-0 flex-1 truncate text-[13.5px]", !unread ? "text-body" : "font-semibold text-strong")}>
                   {m.subject || "(제목 없음)"}
                 </span>
                 <span className="flex shrink-0 items-center gap-1 text-mute">
                   {m.answered && <CornerUpLeft size={13} strokeWidth={ICON_STROKE} aria-label="답장함" />}
-                  {m.hasAttachments && <Paperclip size={13} strokeWidth={ICON_STROKE} aria-label="첨부" />}
-                  {m.flagged && <Star size={13} strokeWidth={ICON_STROKE} className="fill-star text-star" aria-label="별표" />}
+                  {(m.hasAttachments || m.threadAttachments) && <Paperclip size={13} strokeWidth={ICON_STROKE} aria-label="첨부" />}
+                  {(m.flagged || m.threadFlagged) && <Star size={13} strokeWidth={ICON_STROKE} className="fill-star text-star" aria-label="별표" />}
                 </span>
               </div>
               <div className="mt-1 flex items-center gap-2 pl-[44px]">
@@ -346,7 +374,7 @@ export default function MessageList({
 
               {/* hover 빠른 작업 */}
               <div className="absolute top-2 right-2 hidden items-center gap-0.5 rounded-[10px] border border-line bg-paper p-0.5 shadow-card group-hover:flex">
-                <QuickBtn label={m.seen ? "안읽음으로 표시" : "읽음으로 표시"} onClick={() => onToggleSeen(m)}>
+                <QuickBtn label={unread ? "읽음으로 표시" : "안읽음으로 표시"} onClick={() => onToggleSeen(m)}>
                   <MailOpen size={15} strokeWidth={ICON_STROKE} />
                 </QuickBtn>
                 <QuickBtn label={m.flagged ? "별표 해제" : "별표"} onClick={() => onToggleFlag(m)}>

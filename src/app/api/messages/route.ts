@@ -27,6 +27,7 @@ export const GET = handle(async (req: Request) => {
     filter: (sp.get("filter") as ListOptions["filter"]) ?? "all",
     before: beforeDate != null && beforeId != null ? { date: beforeDate, uid: beforeUid ?? Number.MAX_SAFE_INTEGER, id: beforeId } : undefined,
     limit: intParam(sp.get("limit")),
+    threads: sp.get("threads") === "1",
   };
   return ok(listMessages(opts));
 });

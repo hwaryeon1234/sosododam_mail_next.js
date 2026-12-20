@@ -1,4 +1,4 @@
-import type { AccountDTO, AccountInput, AccountStatus, ContactDTO, DataUsage, FolderDTO, MessageAction, MessageDetail, MessageSummary, RuleDTO, SyncLogEntry } from "./types";
+import type { AccountDTO, AccountInput, AccountStatus, ContactDTO, DataUsage, FolderDTO, MessageAction, MessageDetail, MessageSummary, RuleDTO, SyncLogEntry, ThreadMessage } from "./types";
 
 async function req<T>(url: string, init?: RequestInit): Promise<T> {
   const res = await fetch(url, {
@@ -29,8 +29,9 @@ export const api = {
     return req<{ items: MessageSummary[]; hasMore: boolean }>(`/api/messages?${sp}`);
   },
   message: (id: number) => req<MessageDetail>(`/api/messages/${id}`),
-  action: (ids: number[], action: MessageAction, targetFolderId?: number) =>
-    req<{ ok: boolean; undoId?: string }>("/api/messages/actions", { method: "POST", body: JSON.stringify({ ids, action, targetFolderId }) }),
+  action: (ids: number[], action: MessageAction, targetFolderId?: number, expandThreads = false) =>
+    req<{ ok: boolean; undoId?: string }>("/api/messages/actions", { method: "POST", body: JSON.stringify({ ids, action, targetFolderId, expandThreads }) }),
+  thread: (id: number) => req<ThreadMessage[]>(`/api/threads/${id}`),
   fetchOlder: (folderIds: number[]) =>
     req<{ added: number; remaining: number }>("/api/messages/older", { method: "POST", body: JSON.stringify({ folderIds }) }),
   undo: (undoId: string) => req<{ restored: number }>("/api/messages/undo", { method: "POST", body: JSON.stringify({ undoId }) }),
