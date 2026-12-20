@@ -9,6 +9,63 @@ import type { MessageAction } from "@/lib/types";
 
 const UID_CHUNK = 100;
 
+// ───────── 실행 취소 (이동·삭제·보관·스팸) ─────────
+interface UndoRecord {
+  accountId: number;
+  /** 원래 폴더 경로 → 메일을 되돌릴 곳 */
+  fromPath: string;
+  fromFolderId: number;
+  /** 옮겨진 폴더 */
+  toPath: string;
+  toFolderId: number;
+  /** 옮겨진 폴더에서의 새 UID (UIDPLUS COPYUID). 없으면 messageIds로 찾음 */
+  destUids: number[];
+  messageIds: string[];
+  createdAt: number;
+}
+const UNDO_TTL_MS = 10 * 60 * 1000;
+const g = globalThis as unknown as { __mailUndo?: Map<string, UndoRecord[]> };
+const undoStore: Map<string, UndoRecord[]> = g.__mailUndo ?? (g.__mailUndo = new Map());
+
+function rememberUndo(records: UndoRecord[]): string | undefined {
+  if (!records.length) return undefined;
+  const now = Date.now();
+  for (const [k, v] of undoStore) if (now - v[0].createdAt > UNDO_TTL_MS) undoStore.delete(k);
+  const id = `u${now.toString(36)}${Math.random().toString(36).slice(2, 8)}`;
+  undoStore.set(id, records);
+  return id;
+}
+
+/** 실행 취소: 옮겨진 메일을 원래 폴더로 되돌림. 되돌린 메일 수 반환 */
+export async function undoAction(undoId: string): Promise<number> {
+  const records = undoStore.get(undoId);
+  if (!records) throw new Error("이미 되돌렸거나 되돌릴 수 있는 시간(10분)이 지났습니다.");
+  undoStore.delete(undoId);
+  let restored = 0;
+  for (const r of records) {
+    const w = sync.worker(r.accountId);
+    w.quietNotifications(r.messageIds);
+    await w.withFolder(r.toPath, async (c) => {
+      let uids = r.destUids;
+      if (!uids.length && r.messageIds.length) {
+        // UID 매핑이 없으면 Message-ID로 찾기
+        const found: number[] = [];
+        for (const mid of r.messageIds) {
+          const res = await c.search({ header: { "message-id": mid } }, { uid: true });
+          if (Array.isArray(res)) found.push(...res);
+        }
+        uids = found;
+      }
+      for (const chunk of chunkUids(uids)) await c.messageMove(chunk, r.fromPath, { uid: true });
+      restored += uids.length;
+    });
+    await Promise.all([w.syncFolder(r.toFolderId).catch(() => {}), w.syncFolder(r.fromFolderId).catch(() => {})]);
+    emit({ type: "messages:changed", accountId: r.accountId });
+    emit({ type: "folders:changed", accountId: r.accountId });
+  }
+  return restored;
+}
+
 function chunkUids(uids: number[]): string[] {
   const out: string[] = [];
   for (let i = 0; i < uids.length; i += UID_CHUNK) out.push(uids.slice(i, i + UID_CHUNK).join(","));
@@ -16,8 +73,36 @@ function chunkUids(uids: number[]): string[] {
 }
 
 /** 여러 메일에 대한 일괄 작업. 로컬 DB를 먼저 바꿔 UI를 즉시 반영하고 IMAP에 적용 */
-export async function applyAction(ids: number[], action: MessageAction, targetFolderId?: number) {
+/** 반환값: 실행 취소가 가능한 작업(이동·휴지통 삭제·보관·스팸)이면 undoId */
+export async function applyAction(ids: number[], action: MessageAction, targetFolderId?: number): Promise<{ undoId?: string }> {
   const rows = store.getMessageRows(ids);
+  const undo: UndoRecord[] = [];
+  /** MOVE 실행 + 실행 취소 기록 */
+  const moveWithUndo = async (
+    c: import("imapflow").ImapFlow,
+    chunks: string[],
+    group: typeof rows,
+    from: { id: number; path: string },
+    to: { id: number; path: string },
+  ) => {
+    const destUids: number[] = [];
+    let mapped = true;
+    for (const uids of chunks) {
+      const res = await c.messageMove(uids, to.path, { uid: true });
+      if (res && res.uidMap && res.uidMap.size) destUids.push(...res.uidMap.values());
+      else mapped = false;
+    }
+    undo.push({
+      accountId: group[0].account_id,
+      fromPath: from.path,
+      fromFolderId: from.id,
+      toPath: to.path,
+      toFolderId: to.id,
+      destUids: mapped ? destUids : [],
+      messageIds: group.map((r) => r.message_id).filter((m): m is string => !!m),
+      createdAt: Date.now(),
+    });
+  };
   // 계정·폴더 단위로 묶어서 IMAP 명령 최소화
   const groups = new Map<string, typeof rows>();
   for (const r of rows) {
@@ -64,9 +149,8 @@ export async function applyAction(ids: number[], action: MessageAction, targetFo
           emit({ type: "messages:changed", accountId, folderId });
           const toTrash = trash && special_use !== "\\Trash" && trash.path !== path;
           await w.withFolder(path, async (c) => {
-            for (const uids of chunks)
-              if (toTrash) await c.messageMove(uids, trash.path, { uid: true });
-              else await c.messageDelete(uids, { uid: true }); // 휴지통에서 삭제 = 영구 삭제
+            if (toTrash) await moveWithUndo(c, chunks, group, { id: folderId, path }, { id: trash.id, path: trash.path });
+            else for (const uids of chunks) await c.messageDelete(uids, { uid: true }); // 휴지통에서 삭제 = 영구 삭제
           });
           if (trash) void w.syncFolder(trash.id).catch(() => {});
           break;
@@ -89,9 +173,7 @@ export async function applyAction(ids: number[], action: MessageAction, targetFo
           store.deleteLocal(localIds);
           store.refreshFolderCounts(folderId);
           emit({ type: "messages:changed", accountId, folderId });
-          await w.withFolder(path, async (c) => {
-            for (const uids of chunks) await c.messageMove(uids, target.path, { uid: true });
-          });
+          await w.withFolder(path, (c) => moveWithUndo(c, chunks, group, { id: folderId, path }, { id: target.id, path: target.path }));
           void w.syncFolder(target.id).catch(() => {});
           break;
         }
@@ -107,6 +189,7 @@ export async function applyAction(ids: number[], action: MessageAction, targetFo
   }
   emit({ type: "folders:changed", accountId: rows[0]?.account_id ?? 0 });
   if (errors.length) throw new Error(errors.join("\n"));
+  return { undoId: rememberUndo(undo) };
 }
 
 // ───────────────────────── SMTP 발송 ─────────────────────────

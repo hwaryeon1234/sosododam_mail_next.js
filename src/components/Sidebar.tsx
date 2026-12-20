@@ -73,6 +73,7 @@ export default function Sidebar({
   onManage,
   onAddAccount,
   onLogout,
+  appName,
 }: {
   accounts: AccountDTO[];
   folders: FolderDTO[];
@@ -84,6 +85,7 @@ export default function Sidebar({
   onManage: () => void;
   onAddAccount: () => void;
   onLogout?: () => void;
+  appName: string;
 }) {
   const [expanded, setExpanded] = useState<Record<number, boolean>>({});
   const [moreOpen, setMoreOpen] = useState<Record<number, boolean>>({});
@@ -108,7 +110,9 @@ export default function Sidebar({
     <aside className="flex h-full w-[264px] shrink-0 flex-col border-r border-line bg-sand">
       <div className="px-4 pt-5 pb-3">
         <div className="mb-4 flex items-center gap-2 px-1">
-          <span className="text-[15px] font-bold tracking-tight">소소도담 메일</span>
+          <span className="truncate text-[15px] font-bold tracking-tight text-strong" title={appName}>
+            {appName}
+          </span>
         </div>
         <button
           onClick={onCompose}

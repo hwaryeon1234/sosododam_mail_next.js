@@ -16,7 +16,8 @@ export type ServerEvent =
   | { type: "folders:changed"; accountId: number }
   | { type: "accounts:changed" }
   | { type: "log"; entry: SyncLogEntry }
-  | { type: "notify:test"; id: string; highlight: boolean; sentAt: number };
+  | { type: "notify:test"; id: string; highlight: boolean; sentAt: number }
+  | { type: "app:changed"; appName: string };
 
 
 const g = globalThis as unknown as { __mailBus?: EventEmitter };

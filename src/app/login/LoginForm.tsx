@@ -4,7 +4,7 @@ import { ArrowRight, Eye, EyeOff, Loader2, Lock, Mail } from "lucide-react";
 import { useState } from "react";
 import { ICON_STROKE, cx } from "@/components/ui";
 
-export default function LoginForm({ next }: { next: string }) {
+export default function LoginForm({ next, appName }: { next: string; appName: string }) {
   const [password, setPassword] = useState("");
   const [show, setShow] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -37,7 +37,7 @@ export default function LoginForm({ next }: { next: string }) {
           <span className="mb-4 flex h-14 w-14 items-center justify-center rounded-[16px] bg-paper text-ink shadow-card">
             <Mail size={26} strokeWidth={ICON_STROKE} />
           </span>
-          <h1 className="text-[21px] font-bold tracking-tight">소소도담 메일</h1>
+          <h1 className="text-[21px] font-bold tracking-tight">{appName}</h1>
           <p className="mt-1.5 text-[13.5px] text-mute">계속하려면 앱 비밀번호를 입력하세요.</p>
         </div>
 

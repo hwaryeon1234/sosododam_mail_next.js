@@ -28,7 +28,8 @@ type ServerEvent =
     }
   | { type: "messages:changed"; accountId: number; folderId?: number }
   | { type: "folders:changed"; accountId: number }
-  | { type: "notify:test"; id: string; highlight: boolean };
+  | { type: "notify:test"; id: string; highlight: boolean }
+  | { type: "app:changed"; appName: string };
 
 const PAGE = 60;
 
@@ -41,7 +42,8 @@ function useDebounced<T>(value: T, ms: number): T {
   return v;
 }
 
-export default function MailApp({ authEnabled = false }: { authEnabled?: boolean }) {
+export default function MailApp({ authEnabled = false, initialAppName }: { authEnabled?: boolean; initialAppName: string }) {
+  const [appName, setAppName] = useState(initialAppName);
   const router = useRouter();
   const [accounts, setAccounts] = useState<AccountDTO[]>([]);
   const [folders, setFolders] = useState<FolderDTO[]>([]);
@@ -80,7 +82,7 @@ export default function MailApp({ authEnabled = false }: { authEnabled?: boolean
   const toast = useCallback((text: string, tone: ToastItem["tone"] = "default", extra?: Partial<ToastItem>) => {
     const id = toastSeq.current++;
     setToasts((t) => [...t.slice(-3), { id, text, tone, ...extra }]);
-    setTimeout(() => setToasts((t) => t.filter((x) => x.id !== id)), tone === "error" ? 7000 : tone === "highlight" ? 12000 : 4500);
+    setTimeout(() => setToasts((t) => t.filter((x) => x.id !== id)), tone === "error" ? 7000 : tone === "highlight" ? 12000 : extra?.action ? 8000 : 4500);
   }, []);
 
   // ───────── 데이터 로딩 ─────────
@@ -246,6 +248,9 @@ export default function MailApp({ authEnabled = false }: { authEnabled?: boolean
           case "folders:changed":
             scheduleFolders();
             break;
+          case "app:changed":
+            setAppName(ev.appName);
+            break;
           case "notify:test": {
             // 알림 테스트: 창이 보이는 중에도 표시 (같은 tag라 여러 창에서 중복되지 않음)
             const title = ev.highlight ? "중요 · 알림 테스트" : "알림 테스트";
@@ -278,10 +283,12 @@ export default function MailApp({ authEnabled = false }: { authEnabled?: boolean
     setDetailLoading(true);
     setDetailError(null);
     api
-      .message(selectedId, true)
+      .message(selectedId)
       .then((d) => {
         if (reqId !== detailReq.current) return;
-        setDetail(d);
+        setDetail({ ...d, seen: true });
+        // 읽음 처리는 별도 POST (GET에 부작용을 두지 않음)
+        if (!d.seen) api.action([d.id], "seen").catch(() => {});
         setItems((cur) => cur.map((m) => (m.id === d.id ? { ...m, seen: true, snippet: m.snippet || d.text?.slice(0, 200) || "" } : m)));
       })
       .catch((e) => {
@@ -298,6 +305,22 @@ export default function MailApp({ authEnabled = false }: { authEnabled?: boolean
     const it = items.find((m) => m.id === detail.id);
     return it ? { ...detail, seen: it.seen, flagged: it.flagged, answered: it.answered } : detail;
   }, [detail, items, selectedId]);
+
+  // ───────── 실행 취소 ─────────
+  const lastUndo = useRef<{ undoId: string; at: number } | null>(null);
+  const doUndo = useCallback(
+    async (undoId: string) => {
+      if (lastUndo.current?.undoId === undoId) lastUndo.current = null;
+      try {
+        const r = await api.undo(undoId);
+        toast(r.restored > 1 ? `메일 ${r.restored}통을 되돌렸습니다.` : "되돌렸습니다.");
+        void refreshList();
+      } catch (e) {
+        toast((e as Error).message, "error");
+      }
+    },
+    [toast, refreshList],
+  );
 
   // ───────── 작업 ─────────
   const runAction = useCallback(
@@ -325,17 +348,31 @@ export default function MailApp({ authEnabled = false }: { authEnabled?: boolean
         setItems((cur) => cur.map((m) => (ids.includes(m.id) ? { ...m, ...patch } : m)));
       }
       try {
-        await api.action(ids, action, targetFolderId);
-        if (action === "delete") toast(ids.length > 1 ? `메일 ${ids.length}통을 삭제했습니다.` : "메일을 삭제했습니다.");
-        if (action === "archive") toast("보관함으로 옮겼습니다.");
-        if (action === "move") toast(ids.length > 1 ? `메일 ${ids.length}통을 이동했습니다.` : "메일을 이동했습니다.");
-        if (action === "spam") toast(ids.length > 1 ? `메일 ${ids.length}통을 스팸편지함으로 옮겼습니다.` : "스팸편지함으로 옮겼습니다.");
+        const res = await api.action(ids, action, targetFolderId);
+        const n = ids.length;
+        const text =
+          action === "delete"
+            ? n > 1 ? `메일 ${n}통을 삭제했습니다.` : "메일을 삭제했습니다."
+            : action === "archive"
+              ? n > 1 ? `메일 ${n}통을 보관함으로 옮겼습니다.` : "보관함으로 옮겼습니다."
+              : action === "move"
+                ? n > 1 ? `메일 ${n}통을 이동했습니다.` : "메일을 이동했습니다."
+                : action === "spam"
+                  ? n > 1 ? `메일 ${n}통을 스팸편지함으로 옮겼습니다.` : "스팸편지함으로 옮겼습니다."
+                  : null;
+        if (text) {
+          if (res.undoId) {
+            const undoId = res.undoId;
+            lastUndo.current = { undoId, at: Date.now() };
+            toast(text, "default", { sub: "⌘/Ctrl + Z 로 되돌릴 수 있습니다", action: { label: "실행 취소", onClick: () => void doUndo(undoId) } });
+          } else toast(text);
+        }
       } catch (e) {
         toast((e as Error).message, "error");
         void refreshList();
       }
     },
-    [items, selectedId, toast, refreshList],
+    [items, selectedId, toast, refreshList, doUndo],
   );
 
   const openCompose = useCallback(
@@ -363,7 +400,17 @@ export default function MailApp({ authEnabled = false }: { authEnabled?: boolean
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       const t = e.target as HTMLElement;
-      if (t.isContentEditable || ["INPUT", "TEXTAREA", "SELECT"].includes(t.tagName) || e.metaKey || e.ctrlKey || e.altKey) return;
+      const typing = t.isContentEditable || ["INPUT", "TEXTAREA", "SELECT"].includes(t.tagName);
+      // ⌘/Ctrl + Z: 최근 이동·삭제 되돌리기 (2분 이내)
+      if (!typing && (e.metaKey || e.ctrlKey) && !e.shiftKey && e.key.toLowerCase() === "z" && !draft && !manager.open) {
+        const u = lastUndo.current;
+        if (u && Date.now() - u.at < 120_000) {
+          e.preventDefault();
+          void doUndo(u.undoId);
+        }
+        return;
+      }
+      if (typing || e.metaKey || e.ctrlKey || e.altKey) return;
       if (draft || manager.open) return;
       const idx = items.findIndex((m) => m.id === selectedId);
       const cur = shownDetail;
@@ -422,7 +469,7 @@ export default function MailApp({ authEnabled = false }: { authEnabled?: boolean
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [items, selectedId, shownDetail, draft, manager.open, openCompose, runAction, checked]);
+  }, [items, selectedId, shownDetail, draft, manager.open, openCompose, runAction, checked, doUndo]);
 
   // ───────── 표시용 계산 ─────────
   const unifiedUnread = useMemo(() => folders.filter((f) => f.specialUse === "\\Inbox").reduce((s, f) => s + f.unread, 0), [folders]);
@@ -444,12 +491,12 @@ export default function MailApp({ authEnabled = false }: { authEnabled?: boolean
   }, [scope, accountFilter, accountMap, accounts.length, folders]);
 
   useEffect(() => {
-    document.title = unifiedUnread ? `(${unifiedUnread}) 소소도담 메일` : "소소도담 메일";
+    document.title = unifiedUnread ? `(${unifiedUnread}) ${appName}` : appName;
     // PWA 설치 시 Dock 배지
     const nav = navigator as Navigator & { setAppBadge?: (n: number) => Promise<void>; clearAppBadge?: () => Promise<void> };
     if (unifiedUnread) nav.setAppBadge?.(unifiedUnread).catch(() => {});
     else nav.clearAppBadge?.().catch(() => {});
-  }, [unifiedUnread]);
+  }, [unifiedUnread, appName]);
 
   // 목록 범위·검색·필터가 바뀌면 선택 해제
   useEffect(() => {
@@ -487,6 +534,28 @@ export default function MailApp({ authEnabled = false }: { authEnabled?: boolean
   );
 
   const currentFolderId = scope.startsWith("folder:") ? Number(scope.split(":")[1]) : undefined;
+
+  /** '서버에서 이전 메일 더 받기' 대상 폴더: 폴더 보기·계정 받은편지함·통합 받은편지함에서만 */
+  const olderFolderIds = useMemo(() => {
+    if (filter !== "all") return [];
+    if (currentFolderId) return [currentFolderId];
+    const inboxes = folders.filter((f) => f.specialUse === "\\Inbox");
+    if (scope.startsWith("account:")) return inboxes.filter((f) => f.accountId === Number(scope.split(":")[1])).map((f) => f.id);
+    if (scope === "unified:inbox") return inboxes.filter((f) => !accountFilter || f.accountId === accountFilter).map((f) => f.id);
+    return [];
+  }, [scope, currentFolderId, folders, filter, accountFilter]);
+
+  const fetchOlder = useCallback(async () => {
+    const r = await api.fetchOlder(olderFolderIds);
+    if (r.added) {
+      // 받은 메일을 목록 끝에 이어 붙임
+      const last = items[items.length - 1];
+      const res = await api.messages(listParams({ limit: PAGE, beforeDate: last?.date, beforeUid: last?.uid, beforeId: last?.id }));
+      setItems((cur) => [...cur, ...res.items.filter((m) => !cur.some((c) => c.id === m.id))]);
+      setHasMore(res.hasMore);
+    }
+    return r;
+  }, [olderFolderIds, items, listParams]);
   const syncNow = useCallback(async () => {
     if (syncing) return;
     setSyncing(true);
@@ -527,6 +596,7 @@ export default function MailApp({ authEnabled = false }: { authEnabled?: boolean
         onManage={() => router.push("/settings")}
         onAddAccount={() => setManager({ open: true, mode: "new" })}
         onLogout={authEnabled ? () => void logout() : undefined}
+        appName={appName}
       />
       <MessageList
         title={title}
@@ -567,6 +637,7 @@ export default function MailApp({ authEnabled = false }: { authEnabled?: boolean
         onToggleCheck={toggleCheck}
         onCheckAll={(all) => setChecked(all ? new Set(items.map((m) => m.id)) : new Set())}
         onBulk={(action, target) => void runAction([...checked], action, target)}
+        onFetchOlder={olderFolderIds.length ? fetchOlder : undefined}
       />
       <MessageView
         message={shownDetail}

@@ -28,9 +28,12 @@ export const api = {
     for (const [k, v] of Object.entries(params)) if (v !== undefined && v !== "") sp.set(k, String(v));
     return req<{ items: MessageSummary[]; hasMore: boolean }>(`/api/messages?${sp}`);
   },
-  message: (id: number, markSeen: boolean) => req<MessageDetail>(`/api/messages/${id}${markSeen ? "?markSeen=1" : ""}`),
+  message: (id: number) => req<MessageDetail>(`/api/messages/${id}`),
   action: (ids: number[], action: MessageAction, targetFolderId?: number) =>
-    req("/api/messages/actions", { method: "POST", body: JSON.stringify({ ids, action, targetFolderId }) }),
+    req<{ ok: boolean; undoId?: string }>("/api/messages/actions", { method: "POST", body: JSON.stringify({ ids, action, targetFolderId }) }),
+  fetchOlder: (folderIds: number[]) =>
+    req<{ added: number; remaining: number }>("/api/messages/older", { method: "POST", body: JSON.stringify({ folderIds }) }),
+  undo: (undoId: string) => req<{ restored: number }>("/api/messages/undo", { method: "POST", body: JSON.stringify({ undoId }) }),
   send: (fd: FormData) => req("/api/send", { method: "POST", body: fd }),
   status: () => req<AccountStatus[]>("/api/status"),
   reconnect: () => req("/api/status", { method: "POST" }),
@@ -39,6 +42,8 @@ export const api = {
   saveDraft: (fd: FormData) => req<{ draftId: number | null }>("/api/drafts", { method: "POST", body: fd }),
   deleteDraft: (id: number) => req(`/api/drafts?id=${id}`, { method: "DELETE" }),
   logout: () => req("/api/auth/logout", { method: "POST" }),
+  appSettings: () => req<{ appName: string; defaultName: string }>("/api/settings/app"),
+  saveAppName: (appName: string) => req<{ appName: string }>("/api/settings/app", { method: "PUT", body: JSON.stringify({ appName }) }),
   // ── 설정 ──
   reorderAccounts: (ids: number[]) => req("/api/accounts/order", { method: "PUT", body: JSON.stringify({ ids }) }),
   reconnectAccount: (accountId: number) => req("/api/status", { method: "POST", body: JSON.stringify({ accountId }) }),
