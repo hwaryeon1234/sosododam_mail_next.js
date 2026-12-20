@@ -3,6 +3,7 @@
 import { ImageOff } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { attachmentUrl } from "@/lib/api";
+import { markHtmlDocument } from "@/lib/highlight";
 import type { AttachmentDTO } from "@/lib/types";
 import { ICON_STROKE } from "./ui";
 
@@ -16,6 +17,7 @@ const BASE_STYLE = `
   pre, code { white-space: pre-wrap; }
   a { color: #2f6fd1; }
   blockquote { margin: 8px 0; padding-left: 12px; border-left: 3px solid #e6e0d8; color: #55504a; }
+  mark.sdm-hl { background: #ffe58a !important; color: inherit !important; border-radius: 3px; padding: 0 1px; }
 `;
 
 function hasRemoteContent(html: string) {
@@ -28,17 +30,27 @@ function hasRemoteContent(html: string) {
  * - CSP 메타로 외부 리소스 제한, 원격 이미지 차단 옵션
  * - color-scheme: light 고정 → OS 다크모드에서도 글자가 안 보이는 문제 방지
  * - cid: 인라인 이미지를 로컬 첨부 URL로 치환
+ * - 신뢰하는 보낸 사람(항상 허용 목록)은 원격 이미지를 바로 표시
+ * - 검색어가 있으면 본문 텍스트에 하이라이트
  */
 export default function HtmlFrame({
   html,
   messageId,
   attachments,
   blockRemote,
+  trusted = false,
+  onTrustSender,
+  highlight,
 }: {
   html: string;
   messageId: number;
   attachments: AttachmentDTO[];
   blockRemote: boolean;
+  /** 원격 이미지를 항상 허용한 보낸 사람 */
+  trusted?: boolean;
+  /** '이 보낸 사람 항상 허용' (없으면 버튼을 숨김) */
+  onTrustSender?: () => void;
+  highlight?: string[];
 }) {
   const ref = useRef<HTMLIFrameElement>(null);
   const [height, setHeight] = useState(80);
@@ -46,7 +58,8 @@ export default function HtmlFrame({
   useEffect(() => setAllowOnce(false), [messageId]);
 
   const remote = useMemo(() => hasRemoteContent(html), [html]);
-  const allowRemote = !blockRemote || allowOnce;
+  const allowRemote = !blockRemote || allowOnce || trusted;
+  const hlKey = (highlight ?? []).join("\u0000");
 
   const srcDoc = useMemo(() => {
     const origin = typeof window !== "undefined" ? window.location.origin : "";
@@ -63,6 +76,9 @@ export default function HtmlFrame({
         return id ? `${pre}${origin}${attachmentUrl(messageId, id, true)}` : m;
       });
 
+    // 검색어 하이라이트 (DOMParser 문서는 이미지·스크립트를 불러오지 않음)
+    if (hlKey) body = markHtmlDocument(body, hlKey.split("\u0000"));
+
     const remoteSrc = allowRemote ? " https: http:" : "";
     const head = `<meta charset="utf-8"><meta name="color-scheme" content="light only">
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src data: blob: ${origin}${remoteSrc}; style-src 'unsafe-inline'${remoteSrc}; font-src data:${remoteSrc}; media-src ${origin}${remoteSrc};">
@@ -72,7 +88,7 @@ export default function HtmlFrame({
     else if (/<html[^>]*>/i.test(body)) body = body.replace(/<html[^>]*>/i, (m) => `${m}<head>${head}</head>`);
     else body = `<!doctype html><html><head>${head}</head><body>${body}</body></html>`;
     return body;
-  }, [html, messageId, attachments, allowRemote]);
+  }, [html, messageId, attachments, allowRemote, hlKey]);
 
   useEffect(() => {
     const iframe = ref.current;
@@ -105,12 +121,23 @@ export default function HtmlFrame({
   return (
     <div>
       {remote && !allowRemote && (
-        <div className="mb-3 flex items-center gap-2 rounded-[12px] bg-sand px-3.5 py-2.5 text-[12.5px] text-ink-2">
+        <div className="mb-3 flex flex-wrap items-center gap-x-2 gap-y-1 rounded-[12px] bg-sand px-3.5 py-2 text-[12.5px] text-ink-2">
           <ImageOff size={15} strokeWidth={ICON_STROKE} />
-          <span className="flex-1">개인정보 보호를 위해 원격 이미지를 차단했습니다.</span>
-          <button className="label font-semibold text-ink hover:underline" onClick={() => setAllowOnce(true)}>
-            이미지 표시
-          </button>
+          <span className="min-w-0 flex-1">개인정보 보호를 위해 원격 이미지를 차단했습니다.</span>
+          <span className="flex shrink-0 flex-wrap items-center justify-end gap-1">
+            <button className="label inline-flex h-8 items-center rounded-[8px] px-2 font-semibold text-ink hover:bg-sand-2" onClick={() => setAllowOnce(true)}>
+              이미지 표시
+            </button>
+            {onTrustSender && (
+              <button
+                className="label inline-flex h-8 items-center rounded-[8px] px-2 font-semibold text-ink hover:bg-sand-2"
+                onClick={onTrustSender}
+                title="이 주소에서 온 메일은 앞으로 이미지를 바로 표시합니다"
+              >
+                이 보낸 사람 항상 허용
+              </button>
+            )}
+          </span>
         </div>
       )}
       <iframe

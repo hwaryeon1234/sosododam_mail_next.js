@@ -17,7 +17,16 @@ export type ServerEvent =
   | { type: "accounts:changed" }
   | { type: "log"; entry: SyncLogEntry }
   | { type: "notify:test"; id: string; highlight: boolean; sentAt: number }
-  | { type: "app:changed"; appName: string };
+  | { type: "app:changed"; appName: string }
+  /** 발송 대기열 변경 (예약·취소·보냄·실패). 보낸 메일과 실패는 따로 알림 */
+  | { type: "outbox:changed" }
+  | { type: "outbox:sent"; id: number; kind: "undo" | "scheduled"; accountId: number; subject: string }
+  | { type: "outbox:failed"; id: number; kind: "undo" | "scheduled"; accountId: number; subject: string; error: string }
+  /** 스누즈 시각이 되어 받은편지함으로 돌아온 메일 */
+  | {
+      type: "snooze:woke";
+      items: { id: number; accountId: number; subject: string; fromName: string; fromAddr: string }[];
+    };
 
 
 const g = globalThis as unknown as { __mailBus?: EventEmitter };

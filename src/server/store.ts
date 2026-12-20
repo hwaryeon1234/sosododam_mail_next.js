@@ -2,6 +2,8 @@ import type { FetchMessageObject, ListResponse, MessageStructureObject } from "i
 import type { ParsedMail } from "mailparser";
 import { db, indexMessage } from "./db";
 import { assignThread } from "./threads";
+import { isTrustedSender } from "./trusted";
+import { parseSearch } from "@/lib/search";
 import type { Address, AttachmentDTO, FolderDTO, MailboxScope, MessageDetail, MessageSummary, SpecialUse, ThreadMessage } from "@/lib/types";
 
 // ───────────────────────── Folders ─────────────────────────
@@ -95,7 +97,24 @@ export function listFolders(accountId?: number): FolderDTO[] {
     const ob = b.special_use ? SPECIAL_ORDER[b.special_use] ?? 50 : 100;
     return a.account_id - b.account_id || oa - ob || a.path.localeCompare(b.path);
   });
-  return rows.map(folderToDTO);
+  // 스누즈 중인 안 읽은 메일은 받은편지함 안읽음 수에서 뺌
+  const snoozedUnread = new Map(
+    (
+      db()
+        .prepare(
+          `SELECT m.folder_id AS id, COUNT(*) AS n FROM messages m JOIN folders f ON f.id = m.folder_id
+             JOIN snoozes sz ON sz.account_id = m.account_id AND sz.msg_key = ${MSG_KEY_SQL}
+            WHERE f.special_use = '\\Inbox' AND m.seen = 0 AND sz.woke_at IS NULL GROUP BY m.folder_id`,
+        )
+        .all() as { id: number; n: number }[]
+    ).map((r) => [r.id, r.n]),
+  );
+  return rows.map((r) => {
+    const dto = folderToDTO(r);
+    const n = snoozedUnread.get(r.id);
+    if (n) dto.unread = Math.max(0, dto.unread - n);
+    return dto;
+  });
 }
 
 export function getFolder(id: number): FolderRow | undefined {
@@ -374,16 +393,68 @@ function toSummary(r: MessageRow): MessageSummary {
   };
 }
 
-/** 사용자 검색어 → FTS5 trigram 쿼리 (3자 미만 토큰은 LIKE로 처리) */
-function buildSearch(q: string): { fts: string | null; likes: string[] } {
-  const tokens = q.trim().split(/\s+/).filter(Boolean);
+/** 일반 검색어 → FTS5 trigram 쿼리 (3자 미만 단어는 LIKE로 처리) */
+function buildTextSearch(tokens: string[]): { fts: string | null; likes: string[] } {
   const ftsTokens: string[] = [];
   const likes: string[] = [];
-  for (const t of tokens) {
+  for (const t of tokens.map((x) => x.trim()).filter(Boolean)) {
     if ([...t].length >= 3) ftsTokens.push(`"${t.replace(/"/g, '""')}"`);
     else likes.push(t);
   }
   return { fts: ftsTokens.length ? ftsTokens.join(" AND ") : null, likes };
+}
+
+/** LIKE 패턴용 이스케이프 (ESCAPE '\\') */
+function likePattern(v: string): string {
+  return `%${v.replace(/[\\%_]/g, (c) => `\\${c}`)}%`;
+}
+
+/** 스누즈 조회 키: Message-ID, 없으면 폴더+UID (같은 메일의 다른 폴더 사본도 같은 키) */
+export const MSG_KEY_SQL = `COALESCE(m.message_id, 'uid:' || m.folder_id || ':' || m.uid)`;
+const SNOOZE_JOIN = `LEFT JOIN snoozes sz ON sz.account_id = m.account_id AND sz.msg_key = ${MSG_KEY_SQL}`;
+
+/** 검색어(연산자 포함)를 SQL 조건으로 */
+export function searchConditions(q: string): { where: string[]; params: (string | number)[] } {
+  const p = parseSearch(q);
+  const where: string[] = [];
+  const params: (string | number)[] = [];
+  const { fts, likes } = buildTextSearch(p.text);
+  if (fts) {
+    where.push("m.id IN (SELECT rowid FROM messages_fts WHERE messages_fts MATCH ?)");
+    params.push(fts);
+  }
+  for (const l of likes) {
+    where.push(`(m.subject LIKE ? ESCAPE '\\' OR m.from_name LIKE ? ESCAPE '\\' OR m.from_addr LIKE ? ESCAPE '\\' OR m.snippet LIKE ? ESCAPE '\\')`);
+    const v = likePattern(l);
+    params.push(v, v, v, v);
+  }
+  for (const f of p.from) {
+    where.push(`(m.from_name LIKE ? ESCAPE '\\' OR m.from_addr LIKE ? ESCAPE '\\')`);
+    const v = likePattern(f);
+    params.push(v, v);
+  }
+  for (const t of p.to) {
+    where.push(`(m.to_json LIKE ? ESCAPE '\\' OR m.cc_json LIKE ? ESCAPE '\\' OR m.bcc_json LIKE ? ESCAPE '\\')`);
+    const v = likePattern(t);
+    params.push(v, v, v);
+  }
+  for (const s of p.subject) {
+    where.push(`m.subject LIKE ? ESCAPE '\\'`);
+    params.push(likePattern(s));
+  }
+  if (p.hasAttachment) where.push("m.has_attachments = 1");
+  if (p.unread === true) where.push("m.seen = 0");
+  if (p.unread === false) where.push("m.seen = 1");
+  if (p.starred) where.push("m.flagged = 1");
+  if (p.after != null) {
+    where.push("m.date_ms >= ?");
+    params.push(p.after);
+  }
+  if (p.before != null) {
+    where.push("m.date_ms < ?");
+    params.push(p.before);
+  }
+  return { where, params };
 }
 
 export interface ListOptions {
@@ -391,10 +462,18 @@ export interface ListOptions {
   accountId?: number; // 통합 범위를 특정 계정으로 좁힐 때
   q?: string;
   filter?: "all" | "unread" | "flagged" | "attachments";
+  /** date = 이전 페이지 마지막 메일의 sortKey */
   before?: { date: number; uid: number; id: number };
   limit?: number;
   /** 대화 묶어 보기: 대화마다 범위 안의 가장 최근 메일 한 통 */
   threads?: boolean;
+  now?: number;
+}
+
+type ListRow = MessageRow & { sort_key: number; snooze_until: number | null; snooze_woke: number | null };
+
+function toListItem(r: ListRow): MessageSummary {
+  return { ...toSummary(r), sortKey: r.sort_key, snoozeUntil: r.snooze_until ?? null, snoozeWokeAt: r.snooze_woke ?? null };
 }
 
 export function listMessages(opts: ListOptions): { items: MessageSummary[]; hasMore: boolean } {
@@ -404,19 +483,42 @@ export function listMessages(opts: ListOptions): { items: MessageSummary[]; hasM
   let join = "";
 
   const s = opts.scope;
+  // 받은편지함 보기: 스누즈 중인 메일은 숨기고, 스누즈에서 돌아온 메일은 돌아온 시각으로 정렬
+  let inboxView = false;
+  let snoozedView = false;
   if (s.kind === "folder") {
     where.push("m.folder_id = ?");
     params.push(s.folderId);
+    inboxView = getFolder(s.folderId)?.special_use === "\\Inbox";
   } else if (s.kind === "account-inbox") {
     join = "JOIN folders f ON f.id = m.folder_id";
     where.push("f.special_use = '\\Inbox' AND m.account_id = ?");
     params.push(s.accountId);
+    inboxView = true;
   } else {
     join = "JOIN folders f ON f.id = m.folder_id";
     if (s.role === "inbox") where.push("f.special_use = '\\Inbox'");
     if (s.role === "unread") where.push("f.special_use = '\\Inbox' AND m.seen = 0");
     if (s.role === "flagged") where.push("m.flagged = 1 AND (f.special_use IS NULL OR f.special_use NOT IN ('\\Trash', '\\Junk', '\\All', '\\Flagged'))");
+    if (s.role === "snoozed") where.push("f.special_use = '\\Inbox'");
+    inboxView = s.role === "inbox" || s.role === "unread";
+    snoozedView = s.role === "snoozed";
   }
+  let sortExpr = "m.date_ms";
+  let snoozeCols = "NULL AS snooze_until, NULL AS snooze_woke";
+  if (inboxView) {
+    join += ` ${SNOOZE_JOIN}`;
+    where.push("(sz.id IS NULL OR sz.woke_at IS NOT NULL)");
+    sortExpr = "MAX(m.date_ms, COALESCE(sz.woke_at, 0))";
+    snoozeCols = "NULL AS snooze_until, sz.woke_at AS snooze_woke";
+  } else if (snoozedView) {
+    // 스누즈됨: 곧 돌아올 메일부터 (내림차순 정렬을 그대로 쓰기 위해 음수)
+    join += ` JOIN snoozes sz ON sz.account_id = m.account_id AND sz.msg_key = ${MSG_KEY_SQL}`;
+    where.push("sz.woke_at IS NULL");
+    sortExpr = "(-sz.until_ms)";
+    snoozeCols = "sz.until_ms AS snooze_until, NULL AS snooze_woke";
+  }
+
   if (opts.accountId) {
     where.push("m.account_id = ?");
     params.push(opts.accountId);
@@ -426,21 +528,14 @@ export function listMessages(opts: ListOptions): { items: MessageSummary[]; hasM
   if (opts.filter === "attachments") where.push("m.has_attachments = 1");
 
   if (opts.q?.trim()) {
-    const { fts, likes } = buildSearch(opts.q);
-    if (fts) {
-      where.push("m.id IN (SELECT rowid FROM messages_fts WHERE messages_fts MATCH ?)");
-      params.push(fts);
-    }
-    for (const l of likes) {
-      where.push("(m.subject LIKE ? OR m.from_name LIKE ? OR m.from_addr LIKE ? OR m.snippet LIKE ?)");
-      const p = `%${l}%`;
-      params.push(p, p, p, p);
-    }
+    const sc = searchConditions(opts.q);
+    where.push(...sc.where);
+    params.push(...sc.params);
   }
   const cursor = opts.before
     ? {
-        // 정렬 키 (date_ms, uid, id) 기준 커서
-        sql: "(m.date_ms < ? OR (m.date_ms = ? AND (m.uid < ? OR (m.uid = ? AND m.id < ?))))",
+        // 정렬 키 (sort_key, uid, id) 기준 커서
+        sql: "(sort_key < ? OR (sort_key = ? AND (uid < ? OR (uid = ? AND id < ?))))",
         params: [opts.before.date, opts.before.date, opts.before.uid, opts.before.uid, opts.before.id],
       }
     : null;
@@ -448,29 +543,28 @@ export function listMessages(opts: ListOptions): { items: MessageSummary[]; hasM
   if (opts.threads) {
     // 범위 안 메일을 대화별로 묶어 가장 최근 한 통만 대표로 (커서는 대표 메일 기준)
     const sql = `WITH scoped AS (
-        SELECT m.id, COALESCE(m.thread_id, 'm' || m.id) AS tkey,
-               ROW_NUMBER() OVER (PARTITION BY COALESCE(m.thread_id, 'm' || m.id) ORDER BY m.date_ms DESC, m.uid DESC, m.id DESC) AS rn
+        SELECT m.id, m.uid, ${sortExpr} AS sort_key, ${snoozeCols},
+               ROW_NUMBER() OVER (PARTITION BY COALESCE(m.thread_id, 'm' || m.id) ORDER BY ${sortExpr} DESC, m.uid DESC, m.id DESC) AS rn
           FROM messages m ${join}
           ${where.length ? "WHERE " + where.join(" AND ") : ""}
-      )
-      SELECT ${SUMMARY_COLS} FROM scoped s JOIN messages m ON m.id = s.id
-       WHERE s.rn = 1 ${cursor ? "AND " + cursor.sql : ""}
-       ORDER BY m.date_ms DESC, m.uid DESC, m.id DESC LIMIT ${limit + 1}`;
-    const rows = db().prepare(sql).all(...params, ...(cursor?.params ?? [])) as MessageRow[];
-    const items = rows.slice(0, limit).map(toSummary);
+      ),
+      reps AS (SELECT * FROM scoped WHERE rn = 1)
+      SELECT ${SUMMARY_COLS}, r.sort_key, r.snooze_until, r.snooze_woke FROM reps r JOIN messages m ON m.id = r.id
+       ${cursor ? "WHERE " + cursor.sql.replace(/\b(sort_key|uid|id)\b/g, "r.$1") : ""}
+       ORDER BY r.sort_key DESC, m.uid DESC, m.id DESC LIMIT ${limit + 1}`;
+    const rows = db().prepare(sql).all(...params, ...(cursor?.params ?? [])) as ListRow[];
+    const items = rows.slice(0, limit).map(toListItem);
     attachThreadStats(items);
     return { items, hasMore: rows.length > limit };
   }
 
-  if (cursor) {
-    where.push(cursor.sql);
-    params.push(...cursor.params);
-  }
-  const sql = `SELECT ${SUMMARY_COLS} FROM messages m ${join}
-    ${where.length ? "WHERE " + where.join(" AND ") : ""}
-    ORDER BY m.date_ms DESC, m.uid DESC, m.id DESC LIMIT ${limit + 1}`;
-  const rows = db().prepare(sql).all(...params) as MessageRow[];
-  return { items: rows.slice(0, limit).map(toSummary), hasMore: rows.length > limit };
+  const sql = `SELECT * FROM (
+      SELECT ${SUMMARY_COLS}, ${sortExpr} AS sort_key, ${snoozeCols} FROM messages m ${join}
+      ${where.length ? "WHERE " + where.join(" AND ") : ""}
+    ) ${cursor ? "WHERE " + cursor.sql : ""}
+    ORDER BY sort_key DESC, uid DESC, id DESC LIMIT ${limit + 1}`;
+  const rows = db().prepare(sql).all(...params, ...(cursor?.params ?? [])) as ListRow[];
+  return { items: rows.slice(0, limit).map(toListItem), hasMore: rows.length > limit };
 }
 
 interface ThreadMemberRow {
@@ -615,6 +709,14 @@ export function getAttachment(messageId: number, attId: number) {
     .get(attId, messageId) as { filename: string; content_type: string; content: Buffer } | undefined;
 }
 
+function snoozeInfo(r: MessageRow): { snoozeUntil: number | null; snoozeWokeAt: number | null } {
+  const sz = db()
+    .prepare(`SELECT until_ms, woke_at FROM snoozes WHERE account_id = ? AND msg_key = ?`)
+    .get(r.account_id, r.message_id ?? `uid:${r.folder_id}:${r.uid}`) as { until_ms: number; woke_at: number | null } | undefined;
+  if (!sz) return { snoozeUntil: null, snoozeWokeAt: null };
+  return sz.woke_at == null ? { snoozeUntil: sz.until_ms, snoozeWokeAt: null } : { snoozeUntil: null, snoozeWokeAt: sz.woke_at };
+}
+
 export function toDetail(r: MessageRow & { folder_path: string }): MessageDetail {
   return {
     ...toSummary(r),
@@ -628,6 +730,8 @@ export function toDetail(r: MessageRow & { folder_path: string }): MessageDetail
     text: r.text,
     attachments: listAttachments(r.id),
     folderPath: r.folder_path,
+    senderTrusted: isTrustedSender(r.from_addr),
+    ...snoozeInfo(r),
   };
 }
 

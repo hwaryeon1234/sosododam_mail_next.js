@@ -3,7 +3,11 @@ export async function register() {
   if (process.env.NEXT_RUNTIME === "nodejs" && process.env.NEXT_PHASE !== "phase-production-build") {
     const { sync } = await import("./server/sync");
     sync.start();
+    // 보내기 취소·예약 발송 대기열과 스누즈 처리
+    const { scheduler } = await import("./server/scheduler");
+    scheduler.start();
     const shutdown = () => {
+      scheduler.stop();
       void sync.stopAll().finally(() => process.exit(0));
     };
     process.once("SIGTERM", shutdown);

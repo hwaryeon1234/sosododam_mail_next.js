@@ -184,6 +184,48 @@ function migrate(db: Database.Database) {
     );
   `);
 
+  // v5: 보내기 취소·예약 발송 대기열, 스누즈, 원격 이미지 허용 보낸 사람
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS outbox (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      account_id INTEGER NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
+      kind TEXT NOT NULL DEFAULT 'undo',       -- undo(보내기 취소 대기) | scheduled(예약 발송)
+      status TEXT NOT NULL DEFAULT 'pending',  -- pending | sending | failed | cancelled (보낸 메일은 삭제)
+      send_at INTEGER NOT NULL,                -- 보낼 시각 (UTC epoch ms)
+      payload_json TEXT NOT NULL,              -- 받는 사람·제목·본문 등 (첨부는 outbox_attachments)
+      subject TEXT NOT NULL DEFAULT '',
+      to_text TEXT NOT NULL DEFAULT '',
+      attempts INTEGER NOT NULL DEFAULT 0,
+      last_error TEXT,
+      created_at INTEGER NOT NULL,
+      updated_at INTEGER NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS idx_outbox_due ON outbox(status, send_at);
+    CREATE TABLE IF NOT EXISTS outbox_attachments (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      outbox_id INTEGER NOT NULL REFERENCES outbox(id) ON DELETE CASCADE,
+      filename TEXT NOT NULL,
+      content_type TEXT NOT NULL,
+      size INTEGER NOT NULL,
+      content BLOB NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS idx_outbox_att ON outbox_attachments(outbox_id);
+    CREATE TABLE IF NOT EXISTS snoozes (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      account_id INTEGER NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
+      msg_key TEXT NOT NULL,                   -- Message-ID, 없으면 uid:<폴더id>:<uid>
+      until_ms INTEGER NOT NULL,               -- 다시 알릴 시각
+      woke_at INTEGER,                         -- 받은편지함으로 돌아온 시각 (NULL = 스누즈 중)
+      created_at INTEGER NOT NULL,
+      UNIQUE(account_id, msg_key)
+    );
+    CREATE INDEX IF NOT EXISTS idx_snoozes_due ON snoozes(woke_at, until_ms);
+    CREATE TABLE IF NOT EXISTS trusted_senders (
+      email TEXT PRIMARY KEY COLLATE NOCASE,
+      created_at INTEGER NOT NULL
+    );
+  `);
+
   db.exec(`
     CREATE INDEX IF NOT EXISTS idx_messages_folder_date ON messages(folder_id, date_ms DESC, uid DESC);
     CREATE INDEX IF NOT EXISTS idx_messages_account_date ON messages(account_id, date_ms DESC, uid DESC);

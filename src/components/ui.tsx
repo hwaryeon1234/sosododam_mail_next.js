@@ -257,6 +257,10 @@ export interface ToastItem {
   sub?: string;
   tone?: "default" | "error" | "highlight";
   action?: { label: string; onClick: () => void };
+  /** 표시 시간(ms). 없으면 종류별 기본값 */
+  duration?: number;
+  /** true면 남은 시간을 아래 막대로 보여 줌 (보내기 취소 대기) */
+  progress?: boolean;
 }
 
 export function Toasts({ items, onDismiss }: { items: ToastItem[]; onDismiss: (id: number) => void }) {
@@ -265,8 +269,9 @@ export function Toasts({ items, onDismiss }: { items: ToastItem[]; onDismiss: (i
       {items.map((t) => (
         <div
           key={t.id}
+          role="status"
           className={cx(
-            "toast-in pointer-events-auto flex items-start gap-3 rounded-[14px] border bg-paper px-4 py-3 shadow-pop",
+            "toast-in pointer-events-auto relative flex items-start gap-3 overflow-hidden rounded-[14px] border bg-paper px-4 py-3 shadow-pop",
             t.tone === "error" ? "border-[#efd3cf]" : t.tone === "highlight" ? "border-l-4 border-accent border-y-line border-r-line" : "border-line",
           )}
         >
@@ -288,6 +293,13 @@ export function Toasts({ items, onDismiss }: { items: ToastItem[]; onDismiss: (i
           <button aria-label="닫기" className="text-mute hover:text-ink" onClick={() => onDismiss(t.id)}>
             <X size={15} strokeWidth={ICON_STROKE} />
           </button>
+          {t.progress && t.duration ? (
+            <span
+              aria-hidden
+              className="toast-progress absolute bottom-0 left-0 h-[3px] w-full origin-left bg-accent"
+              style={{ animationDuration: `${t.duration}ms` }}
+            />
+          ) : null}
         </div>
       ))}
     </div>

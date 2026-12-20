@@ -5,8 +5,9 @@ import type { MailboxScope } from "@/lib/types";
 export const dynamic = "force-dynamic";
 
 /**
- * GET /api/messages?scope=unified:inbox|unified:unread|unified:flagged|folder:<id>|account:<id>
- *   &account=<id>&q=검색어&filter=unread|flagged|attachments&beforeDate=&beforeUid=&beforeId=
+ * GET /api/messages?scope=unified:inbox|unified:unread|unified:flagged|unified:snoozed|folder:<id>|account:<id>
+ *   &account=<id>&q=검색어(from: to: subject: has:attachment is:unread after: before: 연산자)&filter=unread|flagged|attachments
+ *   &beforeDate=<이전 페이지 마지막 sortKey>&beforeUid=&beforeId=
  */
 export const GET = handle(async (req: Request) => {
   const sp = new URL(req.url).searchParams;
@@ -14,7 +15,7 @@ export const GET = handle(async (req: Request) => {
   let scope: MailboxScope;
   if (kind === "folder") scope = { kind: "folder", folderId: Number(val) };
   else if (kind === "account") scope = { kind: "account-inbox", accountId: Number(val) };
-  else if (kind === "unified" && (val === "inbox" || val === "unread" || val === "flagged")) scope = { kind: "unified", role: val };
+  else if (kind === "unified" && (val === "inbox" || val === "unread" || val === "flagged" || val === "snoozed")) scope = { kind: "unified", role: val };
   else return fail("잘못된 범위");
 
   const beforeDate = intParam(sp.get("beforeDate"));

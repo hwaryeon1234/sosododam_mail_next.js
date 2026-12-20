@@ -1,5 +1,6 @@
 import { bus, type ServerEvent } from "@/server/events";
 import { requireSession } from "@/server/auth";
+import { scheduler } from "@/server/scheduler";
 import { sync } from "@/server/sync";
 
 export const dynamic = "force-dynamic";
@@ -9,6 +10,7 @@ export const runtime = "nodejs";
 export async function GET(req: Request) {
   if ((await requireSession(req)) === null) return Response.json({ error: "로그인이 필요합니다.", code: "unauthorized" }, { status: 401 });
   sync.start();
+  scheduler.start();
   const encoder = new TextEncoder();
   let cleanup = () => {};
   const stream = new ReadableStream({

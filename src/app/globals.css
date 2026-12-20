@@ -139,3 +139,30 @@ button:disabled {
 .toast-in {
   animation: toast-in 0.18s ease-out;
 }
+
+/* 보내기 취소 대기 막대 */
+@keyframes toast-progress {
+  from {
+    transform: scaleX(1);
+  }
+  to {
+    transform: scaleX(0);
+  }
+}
+.toast-progress {
+  animation: toast-progress linear forwards;
+}
+@media (prefers-reduced-motion: reduce) {
+  .toast-progress {
+    animation: none;
+    opacity: 0.4;
+  }
+}
+
+/* 검색어 하이라이트 */
+mark.sdm-hl {
+  background: #ffe58a;
+  color: inherit;
+  border-radius: 3px;
+  padding: 0 1px;
+}

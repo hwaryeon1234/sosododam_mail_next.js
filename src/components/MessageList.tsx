@@ -1,12 +1,16 @@
 "use client";
 
-import { ArrowDownToLine, Check, CornerUpLeft, Menu, MessagesSquare, FolderInput, Inbox, Loader2, Mail, MailOpen, Minus, Paperclip, Search, ShieldAlert, Star, Trash2, X } from "lucide-react";
-import { useEffect, useRef, useState } from "react";
+import { AlarmClock, AlarmClockOff, ArrowDownToLine, Check, CornerUpLeft, Menu, MessagesSquare, FolderInput, Inbox, Loader2, Mail, MailOpen, Minus, Paperclip, Plus, Search, ShieldAlert, Star, Trash2, X } from "lucide-react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { listDate } from "@/lib/format";
+import { splitHighlight } from "@/lib/highlight";
+import { appendOp, opLabel, parseSearch, removeOp } from "@/lib/search";
+import { kstYmd, snoozeOptions, whenLabel, whenShort } from "@/lib/when";
 import type { AccountDTO, FolderDTO, MessageAction, MessageSummary } from "@/lib/types";
 import { folderIcon, folderLabel } from "./folderIcon";
 import { ColorDot, ICON_STROKE, cx } from "./ui";
 import { useBackLayer } from "./useBackLayer";
+import WhenPicker from "./WhenPicker";
 
 /** 일정한 굵기의 선형 체크박스 */
 function CheckBox({
@@ -93,6 +97,11 @@ export default function MessageList({
   onMenu,
   threadMode,
   onToggleThreads,
+  inboxFolderIds,
+  snoozedView,
+  onSnooze,
+  onUnsnooze,
+  highlight,
 }: {
   title: string;
   subtitle?: string;
@@ -126,6 +135,14 @@ export default function MessageList({
   onMenu?: () => void;
   threadMode?: boolean;
   onToggleThreads?: () => void;
+  /** 받은편지함 폴더 id (스누즈 가능 여부) */
+  inboxFolderIds?: Set<number>;
+  /** '스누즈됨' 목록: 다시 알릴 시각을 보여 주고 '스누즈 해제' 제공 */
+  snoozedView?: boolean;
+  onSnooze?: (until: number) => void;
+  onUnsnooze?: () => void;
+  /** 검색어 하이라이트 단어 */
+  highlight?: string[];
 }) {
   const [older, setOlder] = useState<{ busy: boolean; done: boolean; msg?: string }>({ busy: false, done: false });
   useEffect(() => setOlder({ busy: false, done: false }), [title, subtitle]);
@@ -144,8 +161,36 @@ export default function MessageList({
     }
   };
   const [moveOpen, setMoveOpen] = useState(false);
+  const [snoozeOpen, setSnoozeOpen] = useState(false);
   // 뒤로가기 버튼/제스처 = 열린 이동 메뉴 닫기
   useBackLayer(moveOpen, () => setMoveOpen(false));
+  // 검색 연산자 칩
+  const [searchFocus, setSearchFocus] = useState(false);
+  const parsed = useMemo(() => parseSearch(query), [query]);
+  const suggestions = useMemo(() => {
+    const now = Date.now();
+    const list: { label: string; token: string; hide: boolean }[] = [
+      { label: "보낸 사람", token: "from:", hide: parsed.from.length > 0 },
+      { label: "받는 사람", token: "to:", hide: parsed.to.length > 0 },
+      { label: "제목", token: "subject:", hide: parsed.subject.length > 0 },
+      { label: "첨부 있음", token: "has:attachment", hide: parsed.hasAttachment },
+      { label: "안 읽음", token: "is:unread", hide: parsed.unread != null },
+      { label: "최근 7일", token: `after:${kstYmd(now - 7 * 86_400_000)}`, hide: parsed.after != null },
+      { label: "최근 30일", token: `after:${kstYmd(now - 30 * 86_400_000)}`, hide: parsed.after != null },
+    ];
+    return list.filter((x) => !x.hide);
+  }, [parsed]);
+  const addToken = (token: string) => {
+    const next = appendOp(query, token);
+    onQuery(token.endsWith(":") ? next : `${next} `);
+    requestAnimationFrame(() => {
+      const el = searchRef.current;
+      if (!el) return;
+      el.focus();
+      el.setSelectionRange(el.value.length, el.value.length);
+    });
+  };
+  const showChips = searchFocus || !!query.trim();
   const selecting = checked.size > 0;
   const allState: "on" | "off" | "mixed" = !selecting ? "off" : items.length > 0 && items.every((m) => checked.has(m.id)) ? "on" : "mixed";
   const checkedItems = items.filter((m) => checked.has(m.id));
@@ -154,6 +199,7 @@ export default function MessageList({
   const checkedFolders = new Set(checkedItems.map((m) => m.folderId));
   const moveTargets = sameAccount ? folders.filter((f) => f.accountId === sameAccount && f.selectable && !(checkedFolders.size === 1 && checkedFolders.has(f.id))) : [];
   const allSeen = checkedItems.length > 0 && checkedItems.every((m) => m.seen);
+  const canSnooze = !!onSnooze && checkedItems.length > 0 && checkedItems.every((m) => inboxFolderIds?.has(m.folderId));
   const sentinel = useRef<HTMLDivElement>(null);
   const listRef = useRef<HTMLDivElement>(null);
 
@@ -219,7 +265,10 @@ export default function MessageList({
             value={query}
             onChange={(e) => onQuery(e.target.value)}
             onKeyDown={(e) => e.key === "Escape" && (onQuery(""), e.currentTarget.blur())}
+            onFocus={() => setSearchFocus(true)}
+            onBlur={() => setSearchFocus(false)}
             placeholder="제목, 보낸 사람, 본문 검색"
+            aria-describedby={showChips ? "search-help" : undefined}
             className="h-10 w-full rounded-[12px] border border-transparent bg-sand pr-9 pl-9 text-[13.5px] outline-none placeholder:text-mute focus:border-line focus:bg-paper"
           />
           {query && (
@@ -232,6 +281,49 @@ export default function MessageList({
             </button>
           )}
         </div>
+        {showChips && (
+          // 칩을 눌러도 검색창 포커스가 빠지지 않도록 mousedown 기본 동작을 막음
+          <div className="mt-2" onMouseDown={(e) => e.preventDefault()}>
+            <div className="flex flex-wrap gap-1.5" role="group" aria-label="검색 조건">
+              {parsed.ops.map((op) => (
+                <span
+                  key={`${op.start}-${op.key}`}
+                  className={cx(
+                    "badge inline-flex h-8 shrink-0 items-center gap-1 rounded-full pr-1 pl-3 text-[12.5px] font-medium",
+                    op.invalid ? "bg-[#fbefed] text-danger" : "bg-accent text-white",
+                  )}
+                  title={op.invalid ? "알 수 없는 조건이라 검색에 쓰지 않았습니다" : undefined}
+                >
+                  {opLabel(op)}
+                  <button
+                    type="button"
+                    aria-label={`${opLabel(op)} 조건 지우기`}
+                    onClick={() => onQuery(removeOp(query, op))}
+                    className="relative inline-flex h-6 w-6 items-center justify-center rounded-full hover:bg-white/20 after:absolute after:-inset-1 after:content-['']"
+                  >
+                    <X size={13} strokeWidth={2} />
+                  </button>
+                </span>
+              ))}
+              {suggestions.map((sg) => (
+                <button
+                  key={sg.label}
+                  type="button"
+                  onClick={() => addToken(sg.token)}
+                  className="badge inline-flex h-8 shrink-0 items-center gap-1 rounded-full border border-line bg-paper px-3 text-[12.5px] text-ink-2 transition-colors hover:bg-sand hover:text-ink"
+                >
+                  <Plus size={13} strokeWidth={ICON_STROKE} />
+                  {sg.label}
+                </button>
+              ))}
+            </div>
+            {!query.trim() && (
+              <p id="search-help" className="mt-1 px-1 text-[12px] leading-relaxed text-mute">
+                예: from:김 subject:견적 has:attachment after:2026-12-01 · before:, to:, is:unread도 쓸 수 있습니다.
+              </p>
+            )}
+          </div>
+        )}
         {selecting ? (
           <div className="relative mt-3 flex flex-wrap items-center gap-1 rounded-[12px] bg-sand p-1.5">
             <span className="px-1">
@@ -241,6 +333,32 @@ export default function MessageList({
             <BulkBtn icon={allSeen ? Mail : MailOpen} label={allSeen ? "안읽음" : "읽음"} onClick={() => onBulk(allSeen ? "unseen" : "seen")} />
             <BulkBtn icon={Trash2} label="삭제" onClick={() => onBulk("delete")} />
             <BulkBtn icon={ShieldAlert} label="스팸" onClick={() => onBulk("spam")} />
+            {snoozedView
+              ? onUnsnooze && <BulkBtn icon={AlarmClockOff} label="스누즈 해제" onClick={onUnsnooze} />
+              : onSnooze && (
+                  <div className="relative">
+                    <BulkBtn
+                      icon={AlarmClock}
+                      label="스누즈"
+                      disabled={!canSnooze}
+                      title={canSnooze ? "나중에 다시 알림" : "받은편지함의 메일만 스누즈할 수 있습니다"}
+                      onClick={() => setSnoozeOpen((v) => !v)}
+                    />
+                    {snoozeOpen && canSnooze && (
+                      <WhenPicker
+                        title="다시 알릴 시각"
+                        options={snoozeOptions()}
+                        confirmLabel="스누즈"
+                        className="top-10 left-0"
+                        onClose={() => setSnoozeOpen(false)}
+                        onPick={(at) => {
+                          setSnoozeOpen(false);
+                          onSnooze(at);
+                        }}
+                      />
+                    )}
+                  </div>
+                )}
             <div className="relative">
               <BulkBtn
                 icon={FolderInput}
@@ -353,13 +471,36 @@ export default function MessageList({
                     </span>
                   )}
                 </span>
-                <span className="badge shrink-0 text-[12px] text-mute tabular-nums group-hover:invisible">{listDate(m.date)}</span>
+                {snoozedView && m.snoozeUntil ? (
+                  <span
+                    className="badge inline-flex shrink-0 items-center gap-1 text-[12px] font-medium text-warn tabular-nums group-hover:invisible"
+                    title={`${whenLabel(m.snoozeUntil)}에 다시 알림`}
+                  >
+                    <AlarmClock size={13} strokeWidth={ICON_STROKE} />
+                    {whenShort(m.snoozeUntil)}
+                  </span>
+                ) : (
+                  <span className="badge shrink-0 text-[12px] text-mute tabular-nums group-hover:invisible">{listDate(m.snoozeWokeAt ?? m.date)}</span>
+                )}
               </div>
               <div className="mt-0.5 flex items-center gap-2 pl-[44px]">
                 <span className={cx("min-w-0 flex-1 truncate text-[13.5px]", !unread ? "text-body" : "font-semibold text-strong")}>
-                  {m.subject || "(제목 없음)"}
+                  {highlight?.length
+                    ? splitHighlight(m.subject || "(제목 없음)", highlight).map((part, i) =>
+                        part.hit ? (
+                          <mark key={i} className="sdm-hl">
+                            {part.text}
+                          </mark>
+                        ) : (
+                          part.text
+                        ),
+                      )
+                    : m.subject || "(제목 없음)"}
                 </span>
                 <span className="flex shrink-0 items-center gap-1 text-mute">
+                  {m.snoozeWokeAt && !snoozedView && (
+                    <AlarmClock size={13} strokeWidth={ICON_STROKE} className="text-warn" aria-label="스누즈에서 돌아온 메일" />
+                  )}
                   {m.answered && <CornerUpLeft size={13} strokeWidth={ICON_STROKE} aria-label="답장함" />}
                   {(m.hasAttachments || m.threadAttachments) && <Paperclip size={13} strokeWidth={ICON_STROKE} aria-label="첨부" />}
                   {(m.flagged || m.threadFlagged) && <Star size={13} strokeWidth={ICON_STROKE} className="fill-star text-star" aria-label="별표" />}
@@ -393,8 +534,9 @@ export default function MessageList({
 
         {!loading && items.length === 0 && (
           <div className="flex flex-col items-center justify-center gap-2 px-6 py-20 text-center text-mute">
-            {query ? <Search size={28} strokeWidth={1.5} /> : <Inbox size={28} strokeWidth={1.5} />}
-            <div className="text-[13.5px]">{query ? "검색 결과가 없습니다." : "메일이 없습니다."}</div>
+            {query ? <Search size={28} strokeWidth={1.5} /> : snoozedView ? <AlarmClock size={28} strokeWidth={1.5} /> : <Inbox size={28} strokeWidth={1.5} />}
+            <div className="text-[13.5px]">{query ? "검색 결과가 없습니다." : snoozedView ? "스누즈한 메일이 없습니다." : "메일이 없습니다."}</div>
+            {snoozedView && !query && <div className="text-[12.5px]">받은편지함에서 메일을 고른 뒤 스누즈를 누르면 여기에 모입니다.</div>}
           </div>
         )}
         <div ref={sentinel} className="h-px" />

@@ -257,7 +257,7 @@ async function saveToSent(accountId: number, smtpHost: string, raw: Buffer, mess
 }
 
 /** 원본(전달·이어 쓰는 임시보관 메일)의 첨부를 가져옴. 본문이 아직 캐시에 없으면 먼저 받아온다 */
-async function sourceAttachments(accountId: number, messageId: number): Promise<Mail.Attachment[]> {
+export async function sourceAttachments(accountId: number, messageId: number): Promise<Mail.Attachment[]> {
   const row = store.getMessageRow(messageId);
   if (!row) return [];
   if (!row.body_fetched) await sync.worker(accountId).fetchBody(messageId);
