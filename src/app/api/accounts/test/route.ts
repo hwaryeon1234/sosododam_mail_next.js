@@ -19,6 +19,8 @@ export const POST = handle(async (req: Request) => {
     id: 0,
     email: body.email,
     name: body.name,
+    fromName: body.fromName || body.name,
+    replyTo: body.replyTo ?? "",
     username: body.username || body.email,
     password,
     imap: { host: body.imapHost, port: body.imapPort, secure: body.imapSecure },

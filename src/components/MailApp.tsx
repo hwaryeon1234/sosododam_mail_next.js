@@ -1,8 +1,10 @@
 "use client";
 
+import { useRouter } from "next/navigation";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { api } from "@/lib/api";
 import { draftFrom, draftFromSaved, newDraft, type ComposeDraft } from "@/lib/compose";
+import { showDesktopNotification } from "@/lib/notify";
 import type { AccountDTO, AccountStatus, FolderDTO, MessageAction, MessageDetail, MessageSummary } from "@/lib/types";
 import AccountManager from "./AccountManager";
 import Composer from "./Composer";
@@ -16,9 +18,17 @@ import { Toasts, type ToastItem } from "./ui";
 type ServerEvent =
   | { type: "hello" | "ping" | "accounts:changed" }
   | { type: "status"; accounts: AccountStatus[] }
-  | { type: "messages:new"; accountId: number; folderId: number; count: number; latest?: { id: number; subject: string; fromName: string; fromAddr: string } }
+  | {
+      type: "messages:new";
+      accountId: number;
+      folderId: number;
+      count: number;
+      highlight?: boolean;
+      latest?: { id: number; subject: string; fromName: string; fromAddr: string };
+    }
   | { type: "messages:changed"; accountId: number; folderId?: number }
-  | { type: "folders:changed"; accountId: number };
+  | { type: "folders:changed"; accountId: number }
+  | { type: "notify:test"; id: string; highlight: boolean };
 
 const PAGE = 60;
 
@@ -32,6 +42,7 @@ function useDebounced<T>(value: T, ms: number): T {
 }
 
 export default function MailApp({ authEnabled = false }: { authEnabled?: boolean }) {
+  const router = useRouter();
   const [accounts, setAccounts] = useState<AccountDTO[]>([]);
   const [folders, setFolders] = useState<FolderDTO[]>([]);
   const [statuses, setStatuses] = useState<AccountStatus[]>([]);
@@ -69,7 +80,7 @@ export default function MailApp({ authEnabled = false }: { authEnabled?: boolean
   const toast = useCallback((text: string, tone: ToastItem["tone"] = "default", extra?: Partial<ToastItem>) => {
     const id = toastSeq.current++;
     setToasts((t) => [...t.slice(-3), { id, text, tone, ...extra }]);
-    setTimeout(() => setToasts((t) => t.filter((x) => x.id !== id)), tone === "error" ? 7000 : 4500);
+    setTimeout(() => setToasts((t) => t.filter((x) => x.id !== id)), tone === "error" ? 7000 : tone === "highlight" ? 12000 : 4500);
   }, []);
 
   // ───────── 데이터 로딩 ─────────
@@ -209,9 +220,15 @@ export default function MailApp({ authEnabled = false }: { authEnabled?: boolean
               const title = ev.count > 1 ? `새 메일 ${ev.count}통 · ${acc?.name ?? ""}` : `${from}`;
               const subj = ev.latest.subject || "(제목 없음)";
               const body = ev.count > 1 ? `${from}: ${subj}` : acc ? `${acc.name} · ${subj}` : subj;
-              handlers.current.toast(title, "default", { sub: body });
-              if (typeof Notification !== "undefined" && Notification.permission === "granted" && document.hidden) {
-                const n = new Notification(title, { body, tag: `mail-${ev.latest.id}`, icon: "/icon.svg" });
+              // 알림 강조 규칙: 강조 토스트(오래 유지) + 시스템 알림은 창이 보이더라도 표시
+              handlers.current.toast(ev.highlight ? `중요 · ${title}` : title, ev.highlight ? "highlight" : "default", { sub: body });
+              if (typeof Notification !== "undefined" && Notification.permission === "granted" && (document.hidden || ev.highlight)) {
+                const n = new Notification(ev.highlight ? `중요 · ${title}` : title, {
+                  body,
+                  tag: `mail-${ev.latest.id}`,
+                  icon: "/icon.svg",
+                  requireInteraction: !!ev.highlight,
+                });
                 const id = ev.latest.id;
                 n.onclick = () => {
                   window.focus();
@@ -229,6 +246,13 @@ export default function MailApp({ authEnabled = false }: { authEnabled?: boolean
           case "folders:changed":
             scheduleFolders();
             break;
+          case "notify:test": {
+            // 알림 테스트: 창이 보이는 중에도 표시 (같은 tag라 여러 창에서 중복되지 않음)
+            const title = ev.highlight ? "중요 · 알림 테스트" : "알림 테스트";
+            handlers.current.toast(title, ev.highlight ? "highlight" : "default", { sub: "새 메일이 오면 이렇게 알려 드립니다." });
+            showDesktopNotification(title, { body: "새 메일이 오면 이렇게 알려 드립니다.", tag: `test-${ev.id}`, highlight: ev.highlight });
+            break;
+          }
           case "accounts:changed":
             void handlers.current.loadAccounts();
             break;
@@ -500,7 +524,7 @@ export default function MailApp({ authEnabled = false }: { authEnabled?: boolean
         unifiedUnread={unifiedUnread}
         onScope={changeScope}
         onCompose={() => openCompose()}
-        onManage={() => setManager({ open: true, mode: "list" })}
+        onManage={() => router.push("/settings")}
         onAddAccount={() => setManager({ open: true, mode: "new" })}
         onLogout={authEnabled ? () => void logout() : undefined}
       />
@@ -572,14 +596,7 @@ export default function MailApp({ authEnabled = false }: { authEnabled?: boolean
 
       <AccountManager
         open={manager.open}
-        initialMode={manager.mode}
         accounts={accounts}
-        statuses={statuses}
-        blockRemote={blockRemote}
-        onBlockRemote={(v) => {
-          setBlockRemote(v);
-          localStorage.setItem("mail.blockRemoteImages", v ? "1" : "0");
-        }}
         onClose={() => setManager((m) => ({ ...m, open: false }))}
         onChanged={() => void loadAccounts().then(() => refreshList())}
         onToast={(t, tone) => toast(t, tone)}

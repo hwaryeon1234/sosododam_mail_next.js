@@ -16,6 +16,10 @@ export interface AccountRow {
   smtp_port: number;
   smtp_secure: number;
   signature: string;
+  signature_html: number;
+  from_name: string;
+  reply_to: string;
+  sync_limit: number | null;
   enabled: number;
   sort: number;
   created_at: number;
@@ -25,6 +29,9 @@ export interface AccountCredentials {
   id: number;
   email: string;
   name: string;
+  /** 실제 보내는 사람 이름 */
+  fromName: string;
+  replyTo: string;
   username: string;
   password: string;
   imap: { host: string; port: number; secure: boolean };
@@ -45,6 +52,10 @@ export function toDTO(r: AccountRow, unread = 0): AccountDTO {
     smtpPort: r.smtp_port,
     smtpSecure: !!r.smtp_secure,
     signature: r.signature,
+    signatureHtml: !!r.signature_html,
+    fromName: r.from_name ?? "",
+    replyTo: r.reply_to ?? "",
+    syncLimit: r.sync_limit ?? null,
     enabled: !!r.enabled,
     sort: r.sort,
     unread,
@@ -75,6 +86,8 @@ export function credentialsFromRow(r: AccountRow): AccountCredentials {
     id: r.id,
     email: r.email,
     name: r.name,
+    fromName: r.from_name?.trim() || r.name,
+    replyTo: r.reply_to ?? "",
     username: r.username,
     password: decryptSecret(r.password_enc),
     imap: { host: r.imap_host, port: r.imap_port, secure: !!r.imap_secure },
@@ -93,6 +106,8 @@ export function validateInput(input: AccountInput, requirePassword: boolean): st
   if (!input.imapHost || !input.smtpHost) return "IMAP/SMTP 서버 주소를 입력해 주세요.";
   if (!(input.imapPort > 0) || !(input.smtpPort > 0)) return "포트 번호를 확인해 주세요.";
   if (requirePassword && !input.password) return "비밀번호를 입력해 주세요.";
+  if (input.replyTo?.trim() && !/^[^\s@]+@[^\s@]+$/.test(input.replyTo.trim())) return "회신 주소 형식을 확인해 주세요.";
+  if (input.syncLimit != null && !(input.syncLimit >= 50 && input.syncLimit <= 20000)) return "동기화 개수는 50~20,000통 사이로 지정해 주세요.";
   return null;
 }
 
@@ -102,9 +117,9 @@ export function createAccount(input: AccountInput): number {
   const res = d
     .prepare(
       `INSERT INTO accounts (name, email, color, username, password_enc, imap_host, imap_port, imap_secure,
-        smtp_host, smtp_port, smtp_secure, signature, enabled, sort, created_at)
+        smtp_host, smtp_port, smtp_secure, signature, signature_html, from_name, reply_to, sync_limit, enabled, sort, created_at)
        VALUES (@name, @email, @color, @username, @password_enc, @imap_host, @imap_port, @imap_secure,
-        @smtp_host, @smtp_port, @smtp_secure, @signature, @enabled, @sort, @created_at)`,
+        @smtp_host, @smtp_port, @smtp_secure, @signature, @signature_html, @from_name, @reply_to, @sync_limit, @enabled, @sort, @created_at)`,
     )
     .run({
       name: input.name || input.email,
@@ -119,6 +134,10 @@ export function createAccount(input: AccountInput): number {
       smtp_port: input.smtpPort,
       smtp_secure: input.smtpSecure ? 1 : 0,
       signature: input.signature ?? "",
+      signature_html: input.signatureHtml ? 1 : 0,
+      from_name: input.fromName?.trim() ?? "",
+      reply_to: input.replyTo?.trim() ?? "",
+      sync_limit: input.syncLimit ?? null,
       enabled: input.enabled === false ? 0 : 1,
       sort,
       created_at: Date.now(),
@@ -133,7 +152,8 @@ export function updateAccount(id: number, input: AccountInput) {
     .prepare(
       `UPDATE accounts SET name=@name, email=@email, color=@color, username=@username, password_enc=@password_enc,
         imap_host=@imap_host, imap_port=@imap_port, imap_secure=@imap_secure, smtp_host=@smtp_host,
-        smtp_port=@smtp_port, smtp_secure=@smtp_secure, signature=@signature, enabled=@enabled WHERE id=@id`,
+        smtp_port=@smtp_port, smtp_secure=@smtp_secure, signature=@signature, signature_html=@signature_html,
+        from_name=@from_name, reply_to=@reply_to, sync_limit=@sync_limit, enabled=@enabled WHERE id=@id`,
     )
     .run({
       id,
@@ -149,6 +169,10 @@ export function updateAccount(id: number, input: AccountInput) {
       smtp_port: input.smtpPort,
       smtp_secure: input.smtpSecure ? 1 : 0,
       signature: input.signature ?? cur.signature,
+      signature_html: input.signatureHtml === undefined ? cur.signature_html : input.signatureHtml ? 1 : 0,
+      from_name: input.fromName === undefined ? cur.from_name : input.fromName.trim(),
+      reply_to: input.replyTo === undefined ? cur.reply_to : input.replyTo.trim(),
+      sync_limit: input.syncLimit === undefined ? cur.sync_limit : input.syncLimit,
       enabled: input.enabled === false ? 0 : 1,
     });
 }
@@ -165,6 +189,13 @@ export function connectionChanged(a: AccountRow, b: AccountRow): boolean {
     a.imap_host !== b.imap_host ||
     a.imap_port !== b.imap_port ||
     a.imap_secure !== b.imap_secure ||
+    a.sync_limit !== b.sync_limit ||
     a.enabled !== b.enabled
   );
+}
+
+/** 사이드바 표시 순서 변경 */
+export function reorderAccounts(ids: number[]) {
+  const stmt = db().prepare(`UPDATE accounts SET sort = ? WHERE id = ?`);
+  db().transaction(() => ids.forEach((id, i) => stmt.run(i + 1, id)))();
 }

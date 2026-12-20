@@ -288,13 +288,13 @@ export default function MessageList({
                 <span className="flex w-2 shrink-0 justify-center">
                   {!m.seen && <span className="h-2 w-2 rounded-full bg-[#3a73d6]" aria-label="안읽음" />}
                 </span>
-                <span className={cx("min-w-0 flex-1 truncate text-[14px]", m.seen ? "text-ink-2" : "font-semibold text-ink")}>
+                <span className={cx("min-w-0 flex-1 truncate text-[14px]", m.seen ? "font-medium text-body" : "font-semibold text-strong")}>
                   {m.fromName || m.fromAddr || "(보낸 사람 없음)"}
                 </span>
                 <span className="badge shrink-0 text-[12px] text-mute tabular-nums group-hover:invisible">{listDate(m.date)}</span>
               </div>
               <div className="mt-0.5 flex items-center gap-2 pl-[44px]">
-                <span className={cx("min-w-0 flex-1 truncate text-[13.5px]", m.seen ? "text-ink-2" : "font-medium text-ink")}>
+                <span className={cx("min-w-0 flex-1 truncate text-[13.5px]", m.seen ? "text-body" : "font-semibold text-strong")}>
                   {m.subject || "(제목 없음)"}
                 </span>
                 <span className="flex shrink-0 items-center gap-1 text-mute">

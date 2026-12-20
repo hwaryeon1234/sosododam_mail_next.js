@@ -82,6 +82,7 @@ function sameAddr(a?: string, b?: string) {
 
 export function signatureHtml(account?: AccountDTO | null): string {
   if (!account?.signature?.trim()) return "";
+  if (account.signatureHtml) return `<div data-signature="1"><br>${sanitizeForQuote(account.signature)}</div>`;
   return `<div data-signature="1"><br>--<br>${textToHtml(account.signature)}</div>`;
 }
 
@@ -166,7 +167,7 @@ function unwrapBody(html: string): string {
 
 /** 작성창 HTML을 발송용으로 감쌈 */
 export function wrapBody(inner: string): string {
-  return `<div data-sdm-body="1" style="font-family:-apple-system,'Apple SD Gothic Neo','Pretendard',sans-serif;font-size:14px;line-height:1.6;">${inner}</div>`;
+  return `<div data-sdm-body="1" style="font-family:'IBM Plex Sans KR',-apple-system,'Apple SD Gothic Neo',sans-serif;font-size:14px;line-height:1.6;">${inner}</div>`;
 }
 
 /** 임시보관함의 메일을 이어서 작성 */

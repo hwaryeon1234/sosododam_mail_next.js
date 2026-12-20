@@ -23,7 +23,7 @@ import { api } from "@/lib/api";
 import { signatureHtml, wrapBody, type ComposeDraft } from "@/lib/compose";
 import { TZ, fileSize, formatAddress } from "@/lib/format";
 import type { AccountDTO, Address } from "@/lib/types";
-import { ColorDot, ICON_STROKE, IconButton, cx } from "./ui";
+import { ColorDot, ConfirmDialog, ICON_STROKE, IconButton, cx, panelAnim, useMountTransition, type ConfirmAction } from "./ui";
 
 /** 쉼표로 구분된 주소 입력 + 마지막 토큰 자동완성 */
 function AddressInput({
@@ -80,7 +80,10 @@ function AddressInput({
           } else if (e.key === "Enter" || e.key === "Tab") {
             e.preventDefault();
             pick(suggest[active]);
-          } else if (e.key === "Escape") setSuggest([]);
+          } else if (e.key === "Escape") {
+            e.stopPropagation();
+            setSuggest([]);
+          }
         }}
         placeholder={placeholder}
         className="h-10 w-full bg-transparent text-[14px] outline-none placeholder:text-mute"
@@ -260,15 +263,33 @@ export default function Composer({
     return () => clearInterval(t);
   }, []);
 
-  const send = async () => {
+  // 열림/닫힘 트랜지션: 닫을 때 애니메이션이 끝난 뒤 부모에 알림
+  const [closing, setClosing] = useState(false);
+  const { visible } = useMountTransition(!closing);
+  const leave = (cb: () => void) => {
+    setClosing(true);
+    setTimeout(cb, 180);
+  };
+
+  // 확인창 (브라우저 confirm 대신)
+  const [ask, setAsk] = useState<{ title: string; message?: string; actions: ConfirmAction[] } | null>(null);
+
+  const send = async (skipSubjectCheck = false) => {
     if (sending) return;
     if (!accountId) return onError("보내는 계정을 선택해 주세요.");
     if (!to.trim()) return onError("받는 사람을 입력해 주세요.");
-    if (!subject.trim() && !window.confirm("제목 없이 보낼까요?")) return;
+    if (!subject.trim() && !skipSubjectCheck) {
+      setAsk({
+        title: "제목 없이 보낼까요?",
+        message: "제목이 비어 있습니다. 받는 사람이 메일 내용을 알아보기 어려울 수 있어요.",
+        actions: [{ label: "그대로 보내기", variant: "primary", onClick: () => (setAsk(null), void send(true)) }],
+      });
+      return;
+    }
     setSending(true);
     try {
       await api.send(buildForm(false));
-      onSent();
+      leave(onSent);
     } catch (e) {
       onError((e as Error).message);
     } finally {
@@ -278,23 +299,47 @@ export default function Composer({
 
   const isEmpty = () => !to && !cc && !bcc && !subject && !files.length && (editor.current?.innerText.trim().length ?? 0) <= 3;
 
-  /** 닫기: 바뀐 내용이 있으면 임시보관함에 저장하고 닫음 */
-  const close = async () => {
-    if (version.current !== savedVersion.current && !isEmpty()) {
-      const ok = await saveDraft(false);
-      if (ok) onDraftSaved?.("작성 중인 메일을 임시보관함에 저장했습니다.");
-      else if (!window.confirm("임시 저장에 실패했습니다. 저장하지 않고 닫을까요?")) return;
+  /** 닫기(X·Esc): 저장하지 않은 변경이 있으면 확인창 */
+  const close = () => {
+    if (ask) return;
+    if (version.current === savedVersion.current || isEmpty()) {
+      leave(onClose);
+      return;
     }
-    onClose();
+    setAsk({
+      title: "작성 중인 메일이 있습니다",
+      message: "닫기 전에 임시보관함에 저장할까요? 저장하면 나중에 임시보관함에서 이어서 쓸 수 있습니다.",
+      actions: [
+        { label: "저장하지 않고 닫기", variant: "danger", onClick: () => (setAsk(null), leave(onClose)) },
+        {
+          label: "저장하고 닫기",
+          variant: "primary",
+          onClick: async () => {
+            setAsk(null);
+            const ok = await saveDraft(false);
+            if (ok) {
+              onDraftSaved?.("작성 중인 메일을 임시보관함에 저장했습니다.");
+              leave(onClose);
+            } else onError("임시 저장에 실패했습니다. 다시 시도하거나 저장하지 않고 닫아 주세요.");
+          },
+        },
+      ],
+    });
   };
 
-  /** 삭제: 작성 내용과 저장된 임시본까지 삭제 */
-  const discard = async () => {
-    if (!isEmpty() || draftId) {
-      if (!window.confirm(draftId ? "작성 중인 메일과 임시보관함의 저장본을 삭제할까요?" : "작성 중인 메일을 삭제할까요?")) return;
-    }
-    if (draftId) await api.deleteDraft(draftId).catch(() => {});
-    onClose();
+  /** 삭제(휴지통 버튼): 작성 내용과 저장된 임시본까지 삭제 */
+  const discard = () => {
+    const doDiscard = async () => {
+      setAsk(null);
+      if (draftId) await api.deleteDraft(draftId).catch(() => {});
+      leave(onClose);
+    };
+    if (isEmpty() && !draftId) return void doDiscard();
+    setAsk({
+      title: "작성 중인 메일을 삭제할까요?",
+      message: draftId ? "임시보관함에 저장된 사본도 함께 삭제됩니다." : "삭제한 내용은 되돌릴 수 없습니다.",
+      actions: [{ label: "삭제", variant: "danger", onClick: () => void doDiscard() }],
+    });
   };
 
   const onKeyDown = (e: React.KeyboardEvent) => {
@@ -308,7 +353,7 @@ export default function Composer({
     }
     if (e.key === "Escape") {
       e.stopPropagation();
-      void close();
+      close();
     }
   };
 
@@ -318,7 +363,8 @@ export default function Composer({
   return (
     <div
       className={cx(
-        "fixed z-50 flex flex-col overflow-hidden rounded-[18px] border border-line bg-paper shadow-pop",
+        "fixed z-50 flex origin-bottom-right flex-col overflow-hidden rounded-[18px] border border-line bg-paper shadow-pop",
+        panelAnim(visible),
         expanded ? "inset-6 lg:inset-x-[10%]" : "right-6 bottom-6 h-[min(680px,calc(100vh-48px))] w-[min(680px,calc(100vw-48px))]",
         dragOver && "ring-2 ring-[#cfc6ba]",
       )}
@@ -342,7 +388,7 @@ export default function Composer({
         </span>
         <div className="flex items-center">
           <IconButton icon={expanded ? Minimize2 : Maximize2} label={expanded ? "작게 보기" : "크게 보기"} size={16} onClick={() => setExpanded((v) => !v)} />
-          <IconButton icon={X} label="닫기 (임시보관함에 저장)" onClick={() => void close()} />
+          <IconButton icon={X} label="닫기" onClick={close} />
         </div>
       </div>
 
@@ -494,9 +540,10 @@ export default function Composer({
         />
         <div className="ml-auto flex items-center">
           <IconButton icon={Paperclip} label="파일 첨부" onClick={() => fileInput.current?.click()} />
-          <IconButton icon={Trash2} label="삭제" onClick={() => void discard()} />
+          <IconButton icon={Trash2} label="삭제" onClick={discard} />
         </div>
       </div>
+      <ConfirmDialog open={!!ask} title={ask?.title ?? ""} message={ask?.message} actions={ask?.actions ?? []} onCancel={() => setAsk(null)} />
     </div>
   );
 }

@@ -8,8 +8,10 @@ export const GET = handle(async () => {
   return ok(sync.statuses());
 });
 
-/** 끊긴 계정 즉시 재연결 */
-export const POST = handle(async () => {
-  sync.reconnectAll();
+/** 즉시 재연결: { accountId } 면 해당 계정, 없으면 끊긴 계정 전체 */
+export const POST = handle(async (req: Request) => {
+  const body = (await req.json().catch(() => ({}))) as { accountId?: number };
+  if (body.accountId) sync.reconnectAccount(Number(body.accountId));
+  else sync.reconnectAll();
   return ok({ ok: true });
 });
