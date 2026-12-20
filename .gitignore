@@ -1,0 +1,9 @@
+node_modules
+.next
+out
+next-env.d.ts
+*.tsbuildinfo
+.env*.local
+.env
+# 로컬 메일 캐시 DB와 암호화 키 (절대 커밋 금지)
+data/

@@ -1,0 +1,507 @@
+"use client";
+
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { api } from "@/lib/api";
+import { draftFrom, newDraft, type ComposeDraft } from "@/lib/compose";
+import type { AccountDTO, AccountStatus, FolderDTO, MessageAction, MessageDetail, MessageSummary } from "@/lib/types";
+import AccountManager from "./AccountManager";
+import Composer from "./Composer";
+import { folderLabel } from "./folderIcon";
+import MessageList, { type ListFilter } from "./MessageList";
+import MessageView, { type ComposeMode } from "./MessageView";
+import Sidebar from "./Sidebar";
+import SyncBadge from "./SyncBadge";
+import { Toasts, type ToastItem } from "./ui";
+
+type ServerEvent =
+  | { type: "hello" | "ping" | "accounts:changed" }
+  | { type: "status"; accounts: AccountStatus[] }
+  | { type: "messages:new"; accountId: number; folderId: number; count: number; latest?: { id: number; subject: string; fromName: string; fromAddr: string } }
+  | { type: "messages:changed"; accountId: number; folderId?: number }
+  | { type: "folders:changed"; accountId: number };
+
+const PAGE = 60;
+
+function useDebounced<T>(value: T, ms: number): T {
+  const [v, setV] = useState(value);
+  useEffect(() => {
+    const t = setTimeout(() => setV(value), ms);
+    return () => clearTimeout(t);
+  }, [value, ms]);
+  return v;
+}
+
+export default function MailApp() {
+  const [accounts, setAccounts] = useState<AccountDTO[]>([]);
+  const [folders, setFolders] = useState<FolderDTO[]>([]);
+  const [statuses, setStatuses] = useState<AccountStatus[]>([]);
+  const [connected, setConnected] = useState(true);
+
+  const [scope, setScope] = useState("unified:inbox");
+  const [accountFilter, setAccountFilter] = useState<number | null>(null);
+  const [query, setQuery] = useState("");
+  const debouncedQuery = useDebounced(query, 180);
+  const [filter, setFilter] = useState<ListFilter>("all");
+
+  const [items, setItems] = useState<MessageSummary[]>([]);
+  const [hasMore, setHasMore] = useState(false);
+  const [listLoading, setListLoading] = useState(false);
+
+  const [selectedId, setSelectedId] = useState<number | null>(null);
+  const [detail, setDetail] = useState<MessageDetail | null>(null);
+  const [detailLoading, setDetailLoading] = useState(false);
+  const [detailError, setDetailError] = useState<string | null>(null);
+
+  const [draft, setDraft] = useState<ComposeDraft | null>(null);
+  const [manager, setManager] = useState<{ open: boolean; mode: "list" | "new" }>({ open: false, mode: "list" });
+  const [toasts, setToasts] = useState<ToastItem[]>([]);
+  const [blockRemote, setBlockRemote] = useState(false);
+  const searchRef = useRef<HTMLInputElement>(null);
+
+  const accountMap = useMemo(() => new Map(accounts.map((a) => [a.id, a])), [accounts]);
+
+  // ───────── 토스트 ─────────
+  const toastSeq = useRef(1);
+  const toast = useCallback((text: string, tone: ToastItem["tone"] = "default", extra?: Partial<ToastItem>) => {
+    const id = toastSeq.current++;
+    setToasts((t) => [...t.slice(-3), { id, text, tone, ...extra }]);
+    setTimeout(() => setToasts((t) => t.filter((x) => x.id !== id)), tone === "error" ? 7000 : 4500);
+  }, []);
+
+  // ───────── 데이터 로딩 ─────────
+  const loadAccounts = useCallback(async () => {
+    try {
+      const [a, f] = await Promise.all([api.accounts(), api.folders()]);
+      setAccounts(a);
+      setFolders(f);
+      return a;
+    } catch (e) {
+      toast((e as Error).message, "error");
+      return [];
+    }
+  }, [toast]);
+
+  const listParams = useCallback(
+    (extra?: Record<string, string | number | undefined>) => ({
+      scope,
+      account: scope.startsWith("unified") ? accountFilter ?? undefined : undefined,
+      q: debouncedQuery.trim() || undefined,
+      filter: filter === "all" ? undefined : filter,
+      ...extra,
+    }),
+    [scope, accountFilter, debouncedQuery, filter],
+  );
+
+  const listReq = useRef(0);
+  const loadList = useCallback(async () => {
+    const reqId = ++listReq.current;
+    setListLoading(true);
+    try {
+      const res = await api.messages(listParams({ limit: PAGE }));
+      if (reqId !== listReq.current) return;
+      setItems(res.items);
+      setHasMore(res.hasMore);
+    } catch (e) {
+      if (reqId === listReq.current) toast((e as Error).message, "error");
+    } finally {
+      if (reqId === listReq.current) setListLoading(false);
+    }
+  }, [listParams, toast]);
+
+  /** 실시간 이벤트 후 현재 보이는 범위를 조용히 새로고침 (스크롤 유지) */
+  const itemsLen = useRef(0);
+  itemsLen.current = items.length;
+  const refreshList = useCallback(async () => {
+    const reqId = ++listReq.current;
+    try {
+      const res = await api.messages(listParams({ limit: Math.min(200, Math.max(PAGE, itemsLen.current)) }));
+      if (reqId !== listReq.current) return;
+      setItems(res.items);
+      setHasMore(res.hasMore);
+    } catch {
+      /* 다음 이벤트에 재시도 */
+    }
+  }, [listParams]);
+
+  const loadMore = useCallback(async () => {
+    const last = items[items.length - 1];
+    if (!last || listLoading) return;
+    const reqId = ++listReq.current;
+    setListLoading(true);
+    try {
+      const res = await api.messages(listParams({ limit: PAGE, beforeDate: last.date, beforeId: last.id }));
+      if (reqId !== listReq.current) return;
+      setItems((cur) => [...cur, ...res.items.filter((m) => !cur.some((c) => c.id === m.id))]);
+      setHasMore(res.hasMore);
+    } finally {
+      if (reqId === listReq.current) setListLoading(false);
+    }
+  }, [items, listLoading, listParams]);
+
+  useEffect(() => {
+    void loadList();
+  }, [loadList]);
+
+  useEffect(() => {
+    void (async () => {
+      const a = await loadAccounts();
+      if (!a.length) setManager({ open: true, mode: "new" });
+    })();
+    api.status().then(setStatuses).catch(() => {});
+    setBlockRemote(localStorage.getItem("mail.blockRemoteImages") === "1");
+  }, [loadAccounts]);
+
+  // 폴더를 열면 서버와 즉시 동기화 (INBOX 외 폴더는 주기 동기화이므로)
+  useEffect(() => {
+    if (!scope.startsWith("folder:")) return;
+    const id = Number(scope.split(":")[1]);
+    api.syncFolder(id).catch(() => {});
+  }, [scope]);
+
+  // ───────── 실시간 이벤트 (SSE) ─────────
+  const refreshTimer = useRef<ReturnType<typeof setTimeout>>(undefined);
+  const foldersTimer = useRef<ReturnType<typeof setTimeout>>(undefined);
+  const handlers = useRef({ refreshList, loadAccounts, toast, accountMap });
+  handlers.current = { refreshList, loadAccounts, toast, accountMap };
+
+  useEffect(() => {
+    let es: EventSource | null = null;
+    let retry: ReturnType<typeof setTimeout>;
+    const scheduleRefresh = () => {
+      clearTimeout(refreshTimer.current);
+      refreshTimer.current = setTimeout(() => void handlers.current.refreshList(), 250);
+    };
+    const scheduleFolders = () => {
+      clearTimeout(foldersTimer.current);
+      foldersTimer.current = setTimeout(() => void handlers.current.loadAccounts(), 400);
+    };
+    const connect = () => {
+      es = new EventSource("/api/events");
+      es.onopen = () => setConnected(true);
+      es.onerror = () => {
+        setConnected(false);
+        // 브라우저가 자동 재연결하지만, 닫힌 경우 수동으로
+        if (es?.readyState === EventSource.CLOSED) {
+          es.close();
+          retry = setTimeout(connect, 3000);
+        }
+      };
+      es.onmessage = (msg) => {
+        const ev = JSON.parse(msg.data) as ServerEvent;
+        switch (ev.type) {
+          case "status":
+            setStatuses(ev.accounts);
+            break;
+          case "messages:new": {
+            scheduleRefresh();
+            scheduleFolders();
+            if (ev.count > 0 && ev.latest) {
+              const acc = handlers.current.accountMap.get(ev.accountId);
+              const from = ev.latest.fromName || ev.latest.fromAddr;
+              const title = ev.count > 1 ? `새 메일 ${ev.count}통 · ${acc?.name ?? ""}` : `${from}`;
+              const subj = ev.latest.subject || "(제목 없음)";
+              const body = ev.count > 1 ? `${from}: ${subj}` : acc ? `${acc.name} · ${subj}` : subj;
+              handlers.current.toast(title, "default", { sub: body });
+              if (typeof Notification !== "undefined" && Notification.permission === "granted" && document.hidden) {
+                const n = new Notification(title, { body, tag: `mail-${ev.latest.id}`, icon: "/icon.svg" });
+                const id = ev.latest.id;
+                n.onclick = () => {
+                  window.focus();
+                  setScope("unified:inbox");
+                  setSelectedId(id);
+                };
+              }
+            }
+            break;
+          }
+          case "messages:changed":
+            scheduleRefresh();
+            scheduleFolders();
+            break;
+          case "folders:changed":
+            scheduleFolders();
+            break;
+          case "accounts:changed":
+            void handlers.current.loadAccounts();
+            break;
+        }
+      };
+    };
+    connect();
+    return () => {
+      clearTimeout(retry);
+      es?.close();
+    };
+  }, []);
+
+  // ───────── 메일 상세 ─────────
+  const detailReq = useRef(0);
+  useEffect(() => {
+    if (selectedId == null) {
+      setDetail(null);
+      setDetailError(null);
+      return;
+    }
+    const reqId = ++detailReq.current;
+    setDetailLoading(true);
+    setDetailError(null);
+    api
+      .message(selectedId, true)
+      .then((d) => {
+        if (reqId !== detailReq.current) return;
+        setDetail(d);
+        setItems((cur) => cur.map((m) => (m.id === d.id ? { ...m, seen: true, snippet: m.snippet || d.text?.slice(0, 200) || "" } : m)));
+      })
+      .catch((e) => {
+        if (reqId !== detailReq.current) return;
+        setDetail(null);
+        setDetailError((e as Error).message);
+      })
+      .finally(() => reqId === detailReq.current && setDetailLoading(false));
+  }, [selectedId]);
+
+  // 목록의 최신 플래그를 상세에 반영
+  const shownDetail = useMemo(() => {
+    if (!detail || detail.id !== selectedId) return null;
+    const it = items.find((m) => m.id === detail.id);
+    return it ? { ...detail, seen: it.seen, flagged: it.flagged, answered: it.answered } : detail;
+  }, [detail, items, selectedId]);
+
+  // ───────── 작업 ─────────
+  const runAction = useCallback(
+    async (ids: number[], action: MessageAction, targetFolderId?: number) => {
+      if (!ids.length) return;
+      const removes = action === "delete" || action === "move" || action === "archive";
+      // 낙관적 반영
+      if (removes) {
+        const idx = items.findIndex((m) => m.id === ids[0]);
+        const remaining = items.filter((m) => !ids.includes(m.id));
+        setItems(remaining);
+        if (selectedId != null && ids.includes(selectedId)) {
+          const next = remaining[Math.min(idx, remaining.length - 1)];
+          setSelectedId(next?.id ?? null);
+        }
+      } else {
+        const patch: Partial<MessageSummary> =
+          action === "seen" ? { seen: true } : action === "unseen" ? { seen: false } : action === "flag" ? { flagged: true } : { flagged: false };
+        setItems((cur) => cur.map((m) => (ids.includes(m.id) ? { ...m, ...patch } : m)));
+      }
+      try {
+        await api.action(ids, action, targetFolderId);
+        if (action === "delete") toast("메일을 삭제했습니다.");
+        if (action === "archive") toast("보관함으로 옮겼습니다.");
+        if (action === "move") toast("메일을 이동했습니다.");
+      } catch (e) {
+        toast((e as Error).message, "error");
+        void refreshList();
+      }
+    },
+    [items, selectedId, toast, refreshList],
+  );
+
+  const openCompose = useCallback(
+    (mode?: ComposeMode) => {
+      if (!accounts.length) {
+        setManager({ open: true, mode: "new" });
+        return;
+      }
+      if (mode && shownDetail) {
+        setDraft(draftFrom(mode, shownDetail, accountMap.get(shownDetail.accountId)));
+      } else {
+        // 계정 범위를 보고 있으면 그 계정으로 작성
+        let accId: number | null = accountFilter;
+        if (scope.startsWith("account:")) accId = Number(scope.split(":")[1]);
+        if (scope.startsWith("folder:")) accId = folders.find((f) => f.id === Number(scope.split(":")[1]))?.accountId ?? null;
+        setDraft(newDraft(accountMap.get(accId ?? -1) ?? accounts[0]));
+      }
+    },
+    [accounts, shownDetail, accountMap, accountFilter, scope, folders],
+  );
+
+  // ───────── 키보드 단축키 ─────────
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      const t = e.target as HTMLElement;
+      if (t.isContentEditable || ["INPUT", "TEXTAREA", "SELECT"].includes(t.tagName) || e.metaKey || e.ctrlKey || e.altKey) return;
+      if (draft || manager.open) return;
+      const idx = items.findIndex((m) => m.id === selectedId);
+      const cur = shownDetail;
+      // 처리하는 단축키는 기본 동작 차단 (작성창이 열리며 글자가 입력되는 것 방지)
+      if (["j", "k", "/", "c", "r", "a", "f", "e", "#", "s", "u", "Delete", "Backspace", "ArrowDown", "ArrowUp"].includes(e.key)) e.preventDefault();
+      switch (e.key) {
+        case "j":
+        case "ArrowDown": {
+          const n = items[idx + 1] ?? items[0];
+          if (n) setSelectedId(n.id);
+          e.preventDefault();
+          break;
+        }
+        case "k":
+        case "ArrowUp": {
+          const p = items[idx - 1];
+          if (p) setSelectedId(p.id);
+          e.preventDefault();
+          break;
+        }
+        case "/":
+          e.preventDefault();
+          searchRef.current?.focus();
+          break;
+        case "c":
+          openCompose();
+          break;
+        case "r":
+          if (cur) openCompose("reply");
+          break;
+        case "a":
+          if (cur) openCompose("replyAll");
+          break;
+        case "f":
+          if (cur) openCompose("forward");
+          break;
+        case "e":
+          if (cur) void runAction([cur.id], "archive");
+          break;
+        case "#":
+        case "Delete":
+        case "Backspace":
+          if (cur) void runAction([cur.id], "delete");
+          break;
+        case "s":
+          if (cur) void runAction([cur.id], cur.flagged ? "unflag" : "flag");
+          break;
+        case "u":
+          if (cur) void runAction([cur.id], cur.seen ? "unseen" : "seen");
+          break;
+        case "Escape":
+          setSelectedId(null);
+          break;
+      }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [items, selectedId, shownDetail, draft, manager.open, openCompose, runAction]);
+
+  // ───────── 표시용 계산 ─────────
+  const unifiedUnread = useMemo(() => folders.filter((f) => f.specialUse === "\\Inbox").reduce((s, f) => s + f.unread, 0), [folders]);
+
+  const { title, subtitle } = useMemo(() => {
+    const [kind, val] = scope.split(":");
+    if (kind === "unified") {
+      const t = val === "inbox" ? "통합 받은편지함" : val === "unread" ? "읽지 않음" : "별표";
+      const sub = accountFilter ? accountMap.get(accountFilter)?.name : `계정 ${accounts.length}개`;
+      return { title: t, subtitle: sub };
+    }
+    if (kind === "account") {
+      const a = accountMap.get(Number(val));
+      return { title: a?.name ?? "받은편지함", subtitle: a ? `받은편지함 · ${a.email}` : undefined };
+    }
+    const f = folders.find((x) => x.id === Number(val));
+    const a = f ? accountMap.get(f.accountId) : undefined;
+    return { title: f ? folderLabel(f) : "폴더", subtitle: a ? `${a.name} · ${a.email}` : undefined };
+  }, [scope, accountFilter, accountMap, accounts.length, folders]);
+
+  useEffect(() => {
+    document.title = unifiedUnread ? `(${unifiedUnread}) 소소담 메일` : "소소담 메일";
+    // PWA 설치 시 Dock 배지
+    const nav = navigator as Navigator & { setAppBadge?: (n: number) => Promise<void>; clearAppBadge?: () => Promise<void> };
+    if (unifiedUnread) nav.setAppBadge?.(unifiedUnread).catch(() => {});
+    else nav.clearAppBadge?.().catch(() => {});
+  }, [unifiedUnread]);
+
+  const changeScope = (s: string) => {
+    setScope(s);
+    setSelectedId(null);
+    if (!s.startsWith("unified")) setAccountFilter(null);
+  };
+
+  return (
+    <div className="flex h-screen w-screen overflow-hidden bg-paper">
+      <Sidebar
+        accounts={accounts}
+        folders={folders}
+        statuses={statuses}
+        scope={scope}
+        unifiedUnread={unifiedUnread}
+        onScope={changeScope}
+        onCompose={() => openCompose()}
+        onManage={() => setManager({ open: true, mode: "list" })}
+        onAddAccount={() => setManager({ open: true, mode: "new" })}
+      />
+      <MessageList
+        title={title}
+        subtitle={subtitle}
+        header={
+          <SyncBadge
+            statuses={statuses}
+            accounts={accounts}
+            connected={connected}
+            onReconnect={() => {
+              api.reconnect().catch(() => {});
+              toast("끊긴 계정을 다시 연결합니다.");
+            }}
+          />
+        }
+        items={items}
+        accounts={accountMap}
+        selectedId={selectedId}
+        loading={listLoading}
+        hasMore={hasMore}
+        query={query}
+        filter={filter}
+        showAccountFilter={scope.startsWith("unified")}
+        accountFilter={accountFilter}
+        onAccountFilter={setAccountFilter}
+        onQuery={setQuery}
+        onFilter={setFilter}
+        onSelect={(m) => setSelectedId(m.id)}
+        onLoadMore={loadMore}
+        onToggleFlag={(m) => void runAction([m.id], m.flagged ? "unflag" : "flag")}
+        onToggleSeen={(m) => void runAction([m.id], m.seen ? "unseen" : "seen")}
+        onDelete={(m) => void runAction([m.id], "delete")}
+        searchRef={searchRef}
+      />
+      <MessageView
+        message={shownDetail}
+        loading={detailLoading}
+        error={detailError}
+        account={shownDetail ? accountMap.get(shownDetail.accountId) : undefined}
+        folders={folders}
+        blockRemote={blockRemote}
+        onCompose={(mode) => openCompose(mode)}
+        onAction={(action, target) => shownDetail && void runAction([shownDetail.id], action, target)}
+      />
+
+      {draft && (
+        <Composer
+          key={draft.key}
+          draft={draft}
+          accounts={accounts}
+          onClose={() => setDraft(null)}
+          onSent={() => {
+            setDraft(null);
+            toast("메일을 보냈습니다.");
+          }}
+          onError={(msg) => toast(msg, "error")}
+        />
+      )}
+
+      <AccountManager
+        open={manager.open}
+        initialMode={manager.mode}
+        accounts={accounts}
+        statuses={statuses}
+        blockRemote={blockRemote}
+        onBlockRemote={(v) => {
+          setBlockRemote(v);
+          localStorage.setItem("mail.blockRemoteImages", v ? "1" : "0");
+        }}
+        onClose={() => setManager((m) => ({ ...m, open: false }))}
+        onChanged={() => void loadAccounts().then(() => refreshList())}
+        onToast={(t, tone) => toast(t, tone)}
+      />
+
+      <Toasts items={toasts} onDismiss={(id) => setToasts((t) => t.filter((x) => x.id !== id))} />
+    </div>
+  );
+}
