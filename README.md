@@ -8,6 +8,32 @@ Apple Mail의 느린 동기화를 대체하기 위한 **멀티 계정(10개 이�
 - better-sqlite3 (로컬 캐시 + FTS5 trigram 한글 부분 검색)
 - IBM Plex Sans KR (로컬 번들) · Lucide 아이콘
 
+![통합 받은편지함 — 계정별 색상 배지, 3단 레이아웃](docs/screenshots/main.png)
+
+## 스크린샷
+
+> 모든 화면은 가상의 데모 데이터(example.com 주소)로 촬영했습니다.
+
+### 메일
+
+| 통합 받은편지함과 메일 읽기 | HTML 메일 (격리된 iframe 렌더링) |
+| --- | --- |
+| ![통합 받은편지함](docs/screenshots/main.png) | ![HTML 뉴스레터](docs/screenshots/html-mail.png) |
+| **답장 작성** — 서명 자동 삽입, 원문 인용, 임시 저장 | **여러 통 선택** — Shift 범위 선택, 일괄 읽음·삭제·스팸·이동 |
+| ![답장 작성](docs/screenshots/compose.png) | ![다중 선택](docs/screenshots/bulk-select.png) |
+| **실시간 새 메일** — IDLE 수신 즉시 목록 반영, 강조 규칙 알림 | **로그인** — `APP_PASSWORD` 설정 시 |
+| ![실시간 새 메일 알림](docs/screenshots/realtime.png) | ![로그인](docs/screenshots/login.png) |
+
+### 설정 (`/settings`)
+
+| 계정 관리 | 주소록 |
+| --- | --- |
+| ![계정 관리](docs/screenshots/settings-accounts.png) | ![주소록](docs/screenshots/settings-contacts.png) |
+| **필터·알림 규칙과 알림 테스트** | **동기화 상태** |
+| ![필터·알림 규칙](docs/screenshots/settings-rules.png) | ![동기화 상태](docs/screenshots/settings-sync.png) |
+| **데이터·캐시** | |
+| ![데이터·캐시](docs/screenshots/settings-data.png) | |
+
 ## 실행
 
 ```bash
