@@ -1,6 +1,6 @@
 "use client";
 
-import { ArrowDownToLine, Check, CornerUpLeft, FolderInput, Inbox, Loader2, Mail, MailOpen, Minus, Paperclip, Search, ShieldAlert, Star, Trash2, X } from "lucide-react";
+import { ArrowDownToLine, Check, CornerUpLeft, Menu, FolderInput, Inbox, Loader2, Mail, MailOpen, Minus, Paperclip, Search, ShieldAlert, Star, Trash2, X } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { listDate } from "@/lib/format";
 import type { AccountDTO, FolderDTO, MessageAction, MessageSummary } from "@/lib/types";
@@ -89,6 +89,7 @@ export default function MessageList({
   onCheckAll,
   onBulk,
   onFetchOlder,
+  onMenu,
 }: {
   title: string;
   subtitle?: string;
@@ -118,6 +119,8 @@ export default function MessageList({
   onBulk: (action: MessageAction, targetFolderId?: number) => void;
   /** 로컬 캐시를 다 봤을 때 서버에서 이전 메일 더 받기 (해당 범위에서만) */
   onFetchOlder?: () => Promise<{ added: number; remaining: number }>;
+  /** 좁은 창에서 사이드바 서랍 열기 */
+  onMenu?: () => void;
 }) {
   const [older, setOlder] = useState<{ busy: boolean; done: boolean; msg?: string }>({ busy: false, done: false });
   useEffect(() => setOlder({ busy: false, done: false }), [title, subtitle]);
@@ -168,10 +171,19 @@ export default function MessageList({
   const accountList = [...accounts.values()];
 
   return (
-    <section className="flex h-full w-[400px] shrink-0 flex-col border-r border-line bg-paper xl:w-[440px]">
-      <div className="px-5 pt-5 pb-3">
+    <section className="flex h-full w-[400px] shrink-0 flex-col border-r border-line bg-paper xl:w-[440px] max-wide:w-[360px] max-mid:w-full max-mid:flex-1 max-mid:border-r-0 max-mid:group-data-[selected=true]/app:hidden">
+      <div className="px-5 pt-5 pb-3 max-mid:px-4 max-mid:pt-3">
         <div className="mb-3.5 flex items-start justify-between gap-3">
-          <div className="min-w-0">
+          {onMenu && (
+            <button
+              onClick={onMenu}
+              aria-label="메일함·계정 메뉴 열기"
+              className="-ml-1.5 inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-[10px] text-ink-2 hover:bg-sand-2 hover:text-strong wide:hidden"
+            >
+              <Menu size={20} strokeWidth={ICON_STROKE} />
+            </button>
+          )}
+          <div className="min-w-0 flex-1">
             <h1 className="truncate text-[19px] font-bold tracking-tight">{title}</h1>
             {subtitle && <div className="mt-0.5 truncate text-[12.5px] text-mute">{subtitle}</div>}
           </div>

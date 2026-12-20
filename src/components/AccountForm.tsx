@@ -180,8 +180,8 @@ export default function AccountForm({
   const sigPreview = useMemo(() => (form.signatureHtml && form.signature ? sanitizeForQuote(form.signature) : ""), [form.signature, form.signatureHtml]);
 
   return (
-    <div className="flex h-full min-h-0 flex-col">
-      <div className="scroll-thin min-h-0 flex-1 space-y-7 overflow-y-auto p-6">
+    <div className="@container flex h-full min-h-0 flex-col">
+      <div className="scroll-thin min-h-0 flex-1 space-y-7 overflow-y-auto p-6 @max-xl:p-4">
         {!account && (
           <section>
             <div className="mb-2 text-[12.5px] font-medium text-ink-2">메일 서비스</div>
@@ -203,7 +203,7 @@ export default function AccountForm({
           </section>
         )}
 
-        <section className="grid grid-cols-2 gap-4">
+        <section className="grid grid-cols-2 gap-4 @max-xl:grid-cols-1">
           <Field label="이메일 주소">
             <input className={inputCls} type="email" value={form.email} onChange={(e) => set("email", e.target.value)} onBlur={onEmailBlur} placeholder="name@example.com" autoFocus={!account} />
           </Field>
@@ -239,7 +239,7 @@ export default function AccountForm({
           </div>
         </section>
 
-        <section className="grid grid-cols-2 gap-4">
+        <section className="grid grid-cols-2 gap-4 @max-xl:grid-cols-1">
           <div className="space-y-3 rounded-[14px] bg-sand p-4">
             <div className="text-[13px] font-semibold">받는 메일 (IMAP)</div>
             <Field label="서버">
@@ -303,7 +303,7 @@ export default function AccountForm({
           )}
         </section>
 
-        <section className="grid grid-cols-2 gap-4">
+        <section className="grid grid-cols-2 gap-4 @max-xl:grid-cols-1">
           <Field label="동기화 개수" hint="받은편지함에서 이 기기에 저장할 최근 메일 수. 늘리면 예전 메일을 이어서 받습니다">
             <select
               className={inputCls}
@@ -337,7 +337,7 @@ export default function AccountForm({
         )}
       </div>
 
-      <div className="flex shrink-0 items-center gap-2 border-t border-line bg-sand px-6 py-3.5">
+      <div className="flex shrink-0 flex-wrap items-center gap-2 border-t border-line bg-sand px-6 py-3.5 @max-xl:px-4">
         {account && (
           <Button variant="danger" icon={Trash2} onClick={() => setConfirmDelete(true)}>
             계정 삭제

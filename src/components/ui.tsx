@@ -132,7 +132,7 @@ export function Modal({
   if (!mounted) return null;
   return (
     <div
-      className={cx("fixed inset-0 z-50 flex items-center justify-center bg-[rgba(35,33,30,0.28)] p-6", backdropAnim(visible))}
+      className={cx("fixed inset-0 z-50 flex items-center justify-center bg-[rgba(35,33,30,0.28)] p-6 max-mid:p-3", backdropAnim(visible))}
       onMouseDown={(e) => {
         if (e.target !== e.currentTarget) return;
         if (dismissible) onClose();

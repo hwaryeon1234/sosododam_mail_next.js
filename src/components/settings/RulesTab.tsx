@@ -153,14 +153,14 @@ function NotifyTest({ ctx, perm, onPerm }: { ctx: SettingsCtx; perm: string; onP
   const busy = steps?.server === "run" || steps?.realtime === "run";
 
   return (
-    <div className="col-span-2 rounded-[16px] border border-line bg-paper px-4 py-4">
-      <div className="flex items-start gap-3">
+    <div className="col-span-2 rounded-[16px] border border-line bg-paper px-4 py-4 max-mid:col-span-1">
+      <div className="flex flex-wrap items-start gap-3">
         <Send size={18} strokeWidth={ICON_STROKE} className="mt-0.5 text-ink-2" />
         <div className="min-w-0 flex-1">
           <div className="text-[13.5px] font-semibold text-strong">알림 테스트</div>
           <div className="text-[12.5px] text-mute">실제 새 메일과 같은 경로(서버 → 실시간 연결 → 브라우저)로 테스트 알림을 보내 제대로 오는지 확인합니다.</div>
         </div>
-        <div className="flex shrink-0 gap-2">
+        <div className="flex shrink-0 flex-wrap gap-2 max-mid:w-full">
           {perm === "default" && (
             <Button onClick={() => void Notification.requestPermission().then(onPerm)}>알림 허용</Button>
           )}
@@ -197,7 +197,7 @@ function GeneralPrefs({ ctx }: { ctx: SettingsCtx }) {
     setBlockRemote(localStorage.getItem("mail.blockRemoteImages") === "1");
   }, []);
   return (
-    <section className="mb-8 grid grid-cols-2 gap-3">
+    <section className="mb-8 grid grid-cols-2 gap-3 max-mid:grid-cols-1">
       <div className="flex items-center gap-3 rounded-[16px] border border-line bg-paper px-4 py-3.5">
         <Bell size={18} strokeWidth={ICON_STROKE} className="text-ink-2" />
         <div className="min-w-0 flex-1">
@@ -310,7 +310,7 @@ function RuleEditor({
 
           <div className="rounded-[14px] bg-sand p-4">
             <div className="mb-3 text-[13px] font-semibold text-strong">조건</div>
-            <div className="grid grid-cols-[1fr_1fr] gap-3">
+            <div className="grid grid-cols-[1fr_1fr] gap-3 max-mid:grid-cols-1">
               <Field label="적용할 계정">
                 <select
                   className={inputCls}
@@ -334,7 +334,7 @@ function RuleEditor({
                   ))}
                 </select>
               </Field>
-              <div className="col-span-2">
+              <div className="col-span-2 max-mid:col-span-1">
                 <Field label="포함하는 키워드" hint="쉼표로 여러 개를 넣으면 하나라도 포함될 때 적용됩니다. 대소문자는 구분하지 않습니다">
                   <input className={inputCls} value={r.keyword ?? ""} onChange={(e) => set("keyword", e.target.value)} placeholder="newsletter, 광고, @shop.com" autoFocus />
                 </Field>
@@ -375,7 +375,7 @@ function RuleEditor({
               </div>
             </div>
             <div className="mt-5 mb-2 text-[12.5px] font-medium text-ink-2">새 메일 알림</div>
-            <div className="grid grid-cols-3 gap-2">
+            <div className="grid grid-cols-3 gap-2 max-mid:grid-cols-1">
               {(
                 [
                   ["default", Bell, "기본", "평소처럼 알림"],
@@ -480,7 +480,7 @@ export default function RulesTab({ ctx }: { ctx: SettingsCtx }) {
     <div>
       <GeneralPrefs ctx={ctx} />
 
-      <div className="mb-3 flex items-center justify-between">
+      <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
         <div>
           <h3 className="text-[15px] font-semibold text-strong">규칙 {rules.length}개</h3>
           <p className="mt-0.5 text-[12.5px] text-mute">받은편지함에 새 메일이 도착하면 위에서부터 차례로 검사합니다.</p>
@@ -494,9 +494,9 @@ export default function RulesTab({ ctx }: { ctx: SettingsCtx }) {
         {rules.map((r) => {
           const acc = accName(r.accountId);
           return (
-            <div key={r.id} className={cx("flex items-center gap-4 rounded-[16px] border border-line bg-paper px-4 py-3.5", !r.enabled && "opacity-60")}>
+            <div key={r.id} className={cx("flex flex-wrap items-center gap-4 rounded-[16px] border border-line bg-paper px-4 py-3.5 max-mid:gap-3", !r.enabled && "opacity-60")}>
               <Toggle checked={r.enabled} label="" onChange={() => void toggle(r)} />
-              <div className="min-w-0 flex-1">
+              <div className="min-w-0 flex-1 max-mid:basis-[calc(100%-56px)]">
                 <div className="flex items-center gap-2">
                   <span className="truncate text-[14px] font-semibold text-strong">{r.name}</span>
                   <span className="badge inline-flex items-center gap-1 rounded-full bg-sand px-2 py-0.5 text-[11.5px] text-ink-2">
@@ -505,11 +505,11 @@ export default function RulesTab({ ctx }: { ctx: SettingsCtx }) {
                   </span>
                   {r.notify === "highlight" && <span className="badge rounded-full bg-accent px-2 py-0.5 text-[11px] font-medium text-white">강조</span>}
                 </div>
-                <div className="mt-0.5 truncate text-[13px] text-ink-2">
+                <div className="mt-0.5 truncate text-[13px] text-ink-2 max-mid:whitespace-normal">
                   {FIELD_LABEL[r.field]}에 <b className="font-semibold text-body">‘{r.keyword}’</b> 포함 → {describe(r, folders)}
                 </div>
               </div>
-              <div className="flex shrink-0 items-center gap-0.5">
+              <div className="flex shrink-0 items-center gap-0.5 max-mid:ml-12">
                 <Button variant="ghost" icon={Play} onClick={() => void applyNow(r)} disabled={running === r.id} className="h-8 px-2.5 text-[12.5px]">
                   {running === r.id ? "적용 중" : "지금 적용"}
                 </Button>

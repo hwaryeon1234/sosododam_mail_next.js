@@ -577,14 +577,39 @@ export default function MailApp({ authEnabled = false, initialAppName }: { authE
     window.location.href = "/login";
   }, []);
 
+  // 좁은 창: 사이드바를 서랍으로
+  const [drawer, setDrawer] = useState(false);
+  useEffect(() => {
+    if (!drawer) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        e.stopPropagation();
+        setDrawer(false);
+      }
+    };
+    window.addEventListener("keydown", onKey, true);
+    return () => window.removeEventListener("keydown", onKey, true);
+  }, [drawer]);
+
   const changeScope = (s: string) => {
     setScope(s);
     setSelectedId(null);
+    setDrawer(false);
     if (!s.startsWith("unified")) setAccountFilter(null);
   };
 
   return (
-    <div className="flex h-screen w-screen overflow-hidden bg-paper">
+    <div
+      className="group/app flex h-dvh w-screen overflow-hidden bg-paper"
+      data-selected={selectedId != null ? "true" : "false"}
+      data-drawer={drawer ? "open" : "closed"}
+    >
+      {/* 사이드바: 넓은 창에서는 고정, 좁으면 왼쪽 서랍 */}
+      <div
+        onClick={() => setDrawer(false)}
+        className="fixed inset-0 z-40 bg-[rgba(35,33,30,0.28)] opacity-0 transition-opacity duration-200 pointer-events-none group-data-[drawer=open]/app:pointer-events-auto group-data-[drawer=open]/app:opacity-100 wide:hidden"
+      />
+      <div className="h-full shrink-0 max-wide:fixed max-wide:inset-y-0 max-wide:left-0 max-wide:z-50 max-wide:-translate-x-full max-wide:transition-transform max-wide:group-data-[drawer=open]/app:shadow-pop max-wide:duration-200 max-wide:ease-out max-wide:group-data-[drawer=open]/app:translate-x-0 motion-reduce:transition-none">
       <Sidebar
         accounts={accounts}
         folders={folders}
@@ -592,13 +617,18 @@ export default function MailApp({ authEnabled = false, initialAppName }: { authE
         scope={scope}
         unifiedUnread={unifiedUnread}
         onScope={changeScope}
-        onCompose={() => openCompose()}
+        onCompose={() => {
+          setDrawer(false);
+          openCompose();
+        }}
         onManage={() => router.push("/settings")}
         onAddAccount={() => setManager({ open: true, mode: "new" })}
         onLogout={authEnabled ? () => void logout() : undefined}
         appName={appName}
       />
+      </div>
       <MessageList
+        onMenu={() => setDrawer(true)}
         title={title}
         subtitle={subtitle}
         header={
@@ -647,6 +677,7 @@ export default function MailApp({ authEnabled = false, initialAppName }: { authE
         folders={folders}
         blockRemote={blockRemote}
         onCompose={(mode) => openCompose(mode)}
+        onBack={() => setSelectedId(null)}
         onAction={(action, target) => shownDetail && void runAction([shownDetail.id], action, target)}
       />
 
