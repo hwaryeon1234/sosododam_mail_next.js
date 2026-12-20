@@ -82,8 +82,8 @@ export default function AccountsTab({ ctx }: { ctx: SettingsCtx }) {
   const current = typeof selected === "number" ? accounts.find((a) => a.id === selected) ?? null : null;
 
   return (
-    <div className="flex items-start gap-6">
-      <section className="w-[320px] shrink-0">
+    <div className="flex items-start gap-6 max-wide:flex-col max-wide:items-stretch">
+      <section className="w-[320px] shrink-0 max-wide:w-full">
         <div className="mb-2.5 flex items-center justify-between">
           <span className="text-[13px] font-semibold text-strong">계정 {accounts.length}개</span>
           <span className="text-[12px] text-mute">끌어서 순서 변경</span>

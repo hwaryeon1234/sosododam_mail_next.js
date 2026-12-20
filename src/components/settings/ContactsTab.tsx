@@ -82,7 +82,7 @@ export default function ContactsTab({ ctx }: { ctx: SettingsCtx }) {
   };
 
   const editor = (d: Draft) => (
-    <div className="grid grid-cols-[1.2fr_1fr_1.4fr_auto] items-center gap-2 rounded-[14px] border border-[#d8cfc3] bg-sand px-3 py-3">
+    <div className="grid grid-cols-[1.2fr_1fr_1.4fr_auto] items-center gap-2 rounded-[14px] border border-[#d8cfc3] bg-sand px-3 py-3 max-mid:grid-cols-1">
       <input
         className={inputCls}
         placeholder="이메일 주소"
@@ -104,7 +104,7 @@ export default function ContactsTab({ ctx }: { ctx: SettingsCtx }) {
         <IconButton icon={X} label="취소" onClick={() => setEdit(null)} />
       </div>
       {d.isNew && (
-        <label className="label col-span-4 inline-flex items-center gap-2 px-1 text-[12.5px] text-ink-2">
+        <label className="label col-span-4 inline-flex max-mid:col-span-1 items-center gap-2 px-1 text-[12.5px] text-ink-2">
           <input type="checkbox" checked={d.blocked} onChange={(e) => setEdit({ ...d, blocked: e.target.checked })} />이 주소를 차단 목록에 추가
         </label>
       )}
@@ -114,7 +114,7 @@ export default function ContactsTab({ ctx }: { ctx: SettingsCtx }) {
   return (
     <div>
       <div className="mb-4 flex flex-wrap items-center gap-2">
-        <div className="relative min-w-[260px] flex-1">
+        <div className="relative min-w-[220px] flex-1">
           <Search size={16} strokeWidth={ICON_STROKE} className="pointer-events-none absolute top-1/2 left-3 -translate-y-1/2 text-mute" />
           <input className={cx(inputCls, "pl-9")} placeholder="이름, 이메일, 메모 검색" value={q} onChange={(e) => setQ(e.target.value)} />
         </div>
@@ -143,11 +143,11 @@ export default function ContactsTab({ ctx }: { ctx: SettingsCtx }) {
       {edit?.isNew && <div className="mb-3">{editor(edit)}</div>}
 
       <div className="overflow-hidden rounded-[18px] border border-line bg-paper">
-        <div className="grid grid-cols-[1.6fr_1.6fr_0.6fr_0.7fr_auto] gap-3 border-b border-line bg-sand px-4 py-2.5 text-[12px] font-semibold text-mute">
+        <div className="grid grid-cols-[1.6fr_1.6fr_0.6fr_0.7fr_auto] gap-3 border-b border-line bg-sand px-4 py-2.5 text-[12px] font-semibold text-mute max-mid:grid-cols-[1fr_auto]">
           <span>이름 · 이메일</span>
-          <span>메모</span>
-          <span className="text-right">주고받은 메일</span>
-          <span className="text-right">최근</span>
+          <span className="max-mid:hidden">메모</span>
+          <span className="text-right max-mid:hidden">주고받은 메일</span>
+          <span className="text-right max-mid:hidden">최근</span>
           <span className="w-[108px]" />
         </div>
         {rows.map((c) =>
@@ -156,7 +156,7 @@ export default function ContactsTab({ ctx }: { ctx: SettingsCtx }) {
               {editor(edit)}
             </div>
           ) : (
-            <div key={c.email} className="group grid grid-cols-[1.6fr_1.6fr_0.6fr_0.7fr_auto] items-center gap-3 border-b border-line px-4 py-2.5 last:border-0 hover:bg-sand">
+            <div key={c.email} className="group grid grid-cols-[1.6fr_1.6fr_0.6fr_0.7fr_auto] items-center gap-3 border-b border-line px-4 py-2.5 last:border-0 hover:bg-sand max-mid:grid-cols-[1fr_auto]">
               <div className="flex min-w-0 items-center gap-3">
                 <Avatar text={initials(c.name || c.email)} color={c.blocked ? "#b9b1a6" : "#8a7f72"} size={32} />
                 <div className="min-w-0">
@@ -166,11 +166,12 @@ export default function ContactsTab({ ctx }: { ctx: SettingsCtx }) {
                     {c.blocked && <span className="badge rounded-full bg-[#fbefed] px-1.5 py-px text-[10.5px] text-danger">차단</span>}
                   </div>
                   <div className="truncate text-[12.5px] text-mute">{c.email}</div>
+                  {c.memo && <div className="truncate text-[12px] text-ink-2 mid:hidden">{c.memo}</div>}
                 </div>
               </div>
-              <div className="truncate text-[13px] text-ink-2">{c.memo || <span className="text-mute">—</span>}</div>
-              <div className="text-right text-[13px] text-ink-2 tabular-nums">{c.count ? c.count.toLocaleString() : "—"}</div>
-              <div className="badge text-right text-[12.5px] text-mute">{c.lastSeen ? listDate(c.lastSeen) : "—"}</div>
+              <div className="truncate text-[13px] text-ink-2 max-mid:hidden">{c.memo || <span className="text-mute">—</span>}</div>
+              <div className="text-right text-[13px] text-ink-2 tabular-nums max-mid:hidden">{c.count ? c.count.toLocaleString() : "—"}</div>
+              <div className="badge text-right text-[12.5px] text-mute max-mid:hidden">{c.lastSeen ? listDate(c.lastSeen) : "—"}</div>
               <div className="flex w-[108px] justify-end gap-0.5 opacity-70 group-hover:opacity-100">
                 <IconButton
                   icon={Pencil}

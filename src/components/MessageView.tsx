@@ -2,6 +2,7 @@
 
 import {
   Archive,
+  ArrowLeft,
   ChevronDown,
   Download,
   ExternalLink,
@@ -48,6 +49,7 @@ export default function MessageView({
   blockRemote,
   onCompose,
   onAction,
+  onBack,
 }: {
   message: MessageDetail | null;
   loading: boolean;
@@ -57,6 +59,8 @@ export default function MessageView({
   blockRemote: boolean;
   onCompose: (mode: ComposeMode) => void;
   onAction: (action: "seen" | "unseen" | "flag" | "unflag" | "delete" | "archive" | "move" | "spam", targetFolderId?: number) => void;
+  /** 좁은 창(1단)에서 목록으로 돌아가기 */
+  onBack?: () => void;
 }) {
   const [moveOpen, setMoveOpen] = useState(false);
   const [showDetails, setShowDetails] = useState(false);
@@ -72,7 +76,16 @@ export default function MessageView({
 
   if (!message) {
     return (
-      <section className="flex h-full min-w-0 flex-1 flex-col items-center justify-center bg-paper text-mute">
+      <section className="relative flex h-full min-w-0 flex-1 flex-col items-center justify-center bg-paper text-mute max-mid:hidden max-mid:group-data-[selected=true]/app:flex">
+        {onBack && (
+          <button
+            onClick={onBack}
+            className="label absolute top-3 left-3 inline-flex h-9 items-center gap-1 rounded-[10px] px-2.5 text-[13.5px] text-ink-2 hover:bg-sand-2 mid:hidden"
+          >
+            <ArrowLeft size={17} strokeWidth={ICON_STROKE} />
+            목록
+          </button>
+        )}
         {loading ? (
           <Loader2 size={22} strokeWidth={ICON_STROKE} className="animate-spin" />
         ) : error ? (
@@ -107,9 +120,21 @@ export default function MessageView({
   const from = { name: message.fromName, address: message.fromAddr };
 
   return (
-    <section className="flex h-full min-w-0 flex-1 flex-col bg-paper">
-      {/* 툴바 */}
-      <div className="flex h-[60px] shrink-0 items-center gap-0.5 border-b border-line px-4">
+    <section className="flex h-full min-w-0 flex-1 flex-col bg-paper max-mid:hidden max-mid:group-data-[selected=true]/app:flex">
+      {/* 툴바 (좁은 창에서는 가로 스크롤) */}
+      <div className="scroll-thin flex h-[60px] shrink-0 items-center gap-0.5 overflow-x-auto border-b border-line px-4 max-mid:px-2">
+        {onBack && (
+          <>
+            <button
+              onClick={onBack}
+              className="label inline-flex h-9 shrink-0 items-center gap-1 rounded-[10px] pr-2.5 pl-1.5 text-[13.5px] text-ink-2 hover:bg-sand-2 hover:text-strong mid:hidden"
+            >
+              <ArrowLeft size={17} strokeWidth={ICON_STROKE} />
+              목록
+            </button>
+            <span className="mx-1 h-5 w-px shrink-0 bg-line mid:hidden" />
+          </>
+        )}
         <IconButton icon={Reply} label="답장 (R)" onClick={() => onCompose("reply")} />
         <IconButton icon={ReplyAll} label="전체 답장 (A)" onClick={() => onCompose("replyAll")} />
         <IconButton icon={Forward} label="전달 (F)" onClick={() => onCompose("forward")} />
@@ -161,7 +186,7 @@ export default function MessageView({
       </div>
 
       <div className="scroll-thin min-h-0 flex-1 overflow-y-auto">
-        <article className="mx-auto max-w-[880px] px-8 pt-7 pb-16">
+        <article className="mx-auto max-w-[880px] px-8 pt-7 pb-16 max-mid:px-4 max-mid:pt-5">
           <div className="mb-5 flex items-start gap-3">
             <h2 className="min-w-0 flex-1 text-[22px] leading-snug font-bold tracking-tight">{message.subject || "(제목 없음)"}</h2>
             {account && (
@@ -183,13 +208,15 @@ export default function MessageView({
                   <span className="text-[14.5px] font-semibold">{message.fromName || message.fromAddr}</span>
                   {message.fromName && <span className="ml-1.5 text-[13px] text-mute">{message.fromAddr}</span>}
                 </div>
-                <span className="badge shrink-0 text-[12.5px] text-mute">{longDate(message.date)}</span>
+                <span className="badge shrink-0 text-[12.5px] text-mute max-mid:hidden">{longDate(message.date)}</span>
               </div>
               <button
                 onClick={() => setShowDetails((v) => !v)}
                 className="mt-0.5 flex max-w-full items-center gap-1 text-left text-[12.5px] text-mute hover:text-ink-2"
               >
-                <span className="truncate">받는 사람: {message.to.map(displayName).join(", ") || "(없음)"}</span>
+                <span className="truncate">
+                  <span className="mid:hidden">{longDate(message.date)} · </span>받는 사람: {message.to.map(displayName).join(", ") || "(없음)"}
+                </span>
                 <ChevronDown size={13} strokeWidth={ICON_STROKE} className={cx("shrink-0 transition-transform", showDetails && "rotate-180")} />
               </button>
               {showDetails && (
@@ -292,7 +319,7 @@ export default function MessageView({
             </div>
           )}
 
-          <div className="rounded-[var(--radius-card)] border border-line bg-white p-6">
+          <div className="rounded-[var(--radius-card)] border border-line bg-white p-6 max-mid:p-4">
             {message.html ? (
               <HtmlFrame html={message.html} messageId={message.id} attachments={message.attachments} blockRemote={blockRemote} />
             ) : (
@@ -300,7 +327,7 @@ export default function MessageView({
             )}
           </div>
 
-          <div className="mt-6 flex gap-2">
+          <div className="mt-6 flex flex-wrap gap-2">
             <QuickReply icon={Reply} label="답장" onClick={() => onCompose("reply")} />
             <QuickReply icon={ReplyAll} label="전체 답장" onClick={() => onCompose("replyAll")} />
             <QuickReply icon={Forward} label="전달" onClick={() => onCompose("forward")} />

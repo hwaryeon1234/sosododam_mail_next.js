@@ -6,6 +6,10 @@
 @import "tailwindcss";
 
 @theme {
+  /* 반응형 기준: wide 이상 3단, mid~wide 사이드바 서랍 + 2단, mid 미만 1단 */
+  --breakpoint-mid: 820px;
+  --breakpoint-wide: 1180px;
+
   --font-sans: "IBM Plex Sans KR", -apple-system, BlinkMacSystemFont, system-ui, "Apple SD Gothic Neo", "Noto Sans KR", sans-serif;
 
   --color-paper: #ffffff;      /* 메인 배경 */

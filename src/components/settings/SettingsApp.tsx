@@ -74,12 +74,48 @@ export default function SettingsApp() {
       history.replaceState(null, "", `#${key}`);
     });
 
+  // 좁은 창의 가로 탭: 현재 탭이 보이도록 스크롤
+  const tabBar = useRef<HTMLElement>(null);
+  useEffect(() => {
+    tabBar.current?.querySelector('[aria-current="page"]')?.scrollIntoView({ block: "nearest", inline: "center" });
+  }, [tab]);
+
   const ctx: SettingsCtx = { toast, setDirty };
   const current = TABS.find((t) => t.key === tab)!;
 
   return (
-    <div className="flex h-screen w-screen overflow-hidden bg-paper">
-      <aside className="flex w-[248px] shrink-0 flex-col border-r border-line bg-sand">
+    <div className="flex h-dvh w-screen overflow-hidden bg-paper max-mid:flex-col">
+      {/* 좁은 창: 위쪽 바 + 가로 탭 */}
+      <div className="shrink-0 border-b border-line bg-sand mid:hidden">
+        <div className="flex items-center gap-2 px-3 pt-3">
+          <button
+            onClick={() => guard(() => router.push("/"))}
+            aria-label="메일로 돌아가기"
+            className="inline-flex h-9 w-9 items-center justify-center rounded-[10px] text-ink-2 hover:bg-sand-2 hover:text-strong"
+          >
+            <ArrowLeft size={18} strokeWidth={ICON_STROKE} />
+          </button>
+          <h1 className="text-[17px] font-bold tracking-tight text-strong">설정</h1>
+        </div>
+        <nav ref={tabBar} className="scroll-thin flex gap-1 overflow-x-auto px-3 pt-2 pb-2.5" aria-label="설정 메뉴">
+          {TABS.map((t) => (
+            <button
+              key={t.key}
+              onClick={() => goTab(t.key)}
+              aria-current={tab === t.key ? "page" : undefined}
+              className={cx(
+                "label inline-flex h-9 shrink-0 items-center gap-1.5 rounded-full px-3.5 text-[13px] transition-colors",
+                tab === t.key ? "bg-accent font-semibold text-white" : "bg-paper text-body hover:bg-sand-2",
+              )}
+            >
+              <t.icon size={15} strokeWidth={ICON_STROKE} />
+              {t.label}
+            </button>
+          ))}
+        </nav>
+      </div>
+
+      <aside className="flex w-[248px] shrink-0 flex-col border-r border-line bg-sand max-mid:hidden">
         <div className="px-4 pt-5 pb-2">
           <button
             onClick={() => guard(() => router.push("/"))}
@@ -108,8 +144,8 @@ export default function SettingsApp() {
         </nav>
       </aside>
 
-      <main className="scroll-thin min-w-0 flex-1 overflow-y-auto">
-        <div className="mx-auto max-w-[1040px] px-10 pt-9 pb-20">
+      <main className="scroll-thin min-h-0 min-w-0 flex-1 overflow-y-auto">
+        <div className="mx-auto max-w-[1040px] px-10 pt-9 pb-20 max-wide:px-6 max-mid:px-4 max-mid:pt-5">
           <header className="mb-7">
             <h2 className="text-[22px] font-bold tracking-tight text-strong">{current.label}</h2>
             <p className="mt-1.5 text-[13.5px] text-ink-2">{current.desc}</p>

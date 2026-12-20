@@ -111,7 +111,7 @@ export default function SyncTab({ ctx }: { ctx: SettingsCtx }) {
         <span className="text-mute">상태는 자동으로 갱신됩니다.</span>
       </div>
 
-      <div className="grid grid-cols-2 gap-3">
+      <div className="grid grid-cols-2 gap-3 max-mid:grid-cols-1">
         {accounts.map((a) => {
           const st = statuses.find((s) => s.accountId === a.id);
           const badge = stateBadge(a, st);
@@ -171,7 +171,7 @@ export default function SyncTab({ ctx }: { ctx: SettingsCtx }) {
         })}
       </div>
 
-      <div className="mt-8 mb-3 flex items-center justify-between">
+      <div className="mt-8 mb-3 flex flex-wrap items-center justify-between gap-2">
         <h3 className="text-[15px] font-semibold text-strong">최근 기록</h3>
         <div className="flex items-center gap-3">
           <label className="label inline-flex items-center gap-1.5 text-[12.5px] text-ink-2">
@@ -208,7 +208,7 @@ export default function SyncTab({ ctx }: { ctx: SettingsCtx }) {
                 <Info size={14} strokeWidth={ICON_STROKE} className="text-mute" />
               )}
             </span>
-            <span className="badge inline-flex w-[110px] shrink-0 items-center gap-1.5 truncate text-ink-2">
+            <span className="badge inline-flex w-[110px] shrink-0 items-center gap-1.5 truncate text-ink-2 max-mid:hidden">
               <ColorDot color={accColor(l.accountId)} size={7} />
               <span className="truncate">{accName(l.accountId)}</span>
             </span>

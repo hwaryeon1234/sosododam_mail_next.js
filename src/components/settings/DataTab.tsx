@@ -78,7 +78,7 @@ export default function DataTab({ ctx }: { ctx: SettingsCtx }) {
 
   return (
     <div>
-      <div className="grid grid-cols-4 gap-3">
+      <div className="grid grid-cols-4 gap-3 max-wide:grid-cols-2">
         <Stat icon={HardDrive} label="전체 DB 크기" value={fileSize(total)} sub={usage.walBytes ? `작업 로그 ${fileSize(usage.walBytes)} 포함` : "SQLite 파일"} />
         <Stat icon={Database} label="저장된 메일" value={usage.messageCount.toLocaleString()} sub="목록·검색용 정보" />
         <Stat
@@ -96,7 +96,7 @@ export default function DataTab({ ctx }: { ctx: SettingsCtx }) {
           {usage.perAccount.map((p) => {
             const a = accounts.find((x) => x.id === p.accountId);
             return (
-              <div key={p.accountId} className="grid grid-cols-[160px_1fr_150px] items-center gap-3 text-[13px]">
+              <div key={p.accountId} className="grid grid-cols-[160px_1fr_150px] items-center gap-3 text-[13px] max-mid:grid-cols-[110px_1fr] max-mid:[&>span:last-child]:col-span-2 max-mid:[&>span:last-child]:text-left">
                 <span className="flex min-w-0 items-center gap-2">
                   <ColorDot color={a?.color ?? "#b9b1a6"} size={8} />
                   <span className="truncate text-body">{a?.name ?? `계정 ${p.accountId}`}</span>
@@ -114,7 +114,7 @@ export default function DataTab({ ctx }: { ctx: SettingsCtx }) {
         </div>
       </section>
 
-      <div className="mt-6 grid grid-cols-2 gap-3">
+      <div className="mt-6 grid grid-cols-2 gap-3 max-mid:grid-cols-1">
         <section className="rounded-[16px] border border-line bg-paper p-5">
           <div className="flex items-center gap-2 text-[14px] font-semibold text-strong">
             <Sparkles size={16} strokeWidth={ICON_STROKE} />

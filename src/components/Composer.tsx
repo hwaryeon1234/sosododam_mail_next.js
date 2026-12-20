@@ -365,7 +365,9 @@ export default function Composer({
       className={cx(
         "fixed z-50 flex origin-bottom-right flex-col overflow-hidden rounded-[18px] border border-line bg-paper shadow-pop",
         panelAnim(visible),
-        expanded ? "inset-6 lg:inset-x-[10%]" : "right-6 bottom-6 h-[min(680px,calc(100vh-48px))] w-[min(680px,calc(100vw-48px))]",
+        expanded ? "inset-6 lg:inset-x-[10%]" : "right-6 bottom-6 h-[min(680px,calc(100dvh-48px))] w-[min(680px,calc(100vw-48px))]",
+        // 좁은 창: 전체 화면
+        "max-mid:inset-0 max-mid:h-auto max-mid:w-auto max-mid:rounded-none max-mid:border-0",
         dragOver && "ring-2 ring-[#cfc6ba]",
       )}
       role="dialog"
@@ -387,7 +389,13 @@ export default function Composer({
           {draft.draftId ? "임시 저장된 메일" : draft.replyToMessageId ? "답장" : draft.forwardAttachmentsFrom ? "전달" : "새 메일"}
         </span>
         <div className="flex items-center">
-          <IconButton icon={expanded ? Minimize2 : Maximize2} label={expanded ? "작게 보기" : "크게 보기"} size={16} onClick={() => setExpanded((v) => !v)} />
+          <IconButton
+            icon={expanded ? Minimize2 : Maximize2}
+            label={expanded ? "작게 보기" : "크게 보기"}
+            size={16}
+            onClick={() => setExpanded((v) => !v)}
+            className="max-mid:hidden"
+          />
           <IconButton icon={X} label="닫기" onClick={close} />
         </div>
       </div>
