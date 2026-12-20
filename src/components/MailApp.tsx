@@ -402,7 +402,7 @@ export default function MailApp() {
   }, [scope, accountFilter, accountMap, accounts.length, folders]);
 
   useEffect(() => {
-    document.title = unifiedUnread ? `(${unifiedUnread}) 소소담 메일` : "소소담 메일";
+    document.title = unifiedUnread ? `(${unifiedUnread}) 소소도담 메일` : "소소도담 메일";
     // PWA 설치 시 Dock 배지
     const nav = navigator as Navigator & { setAppBadge?: (n: number) => Promise<void>; clearAppBadge?: () => Promise<void> };
     if (unifiedUnread) nav.setAppBadge?.(unifiedUnread).catch(() => {});
