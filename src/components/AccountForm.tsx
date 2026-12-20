@@ -292,7 +292,7 @@ export default function AccountForm({
             className={cx(inputCls, "h-28 resize-y py-2.5 leading-relaxed", form.signatureHtml && "font-mono text-[12.5px]")}
             value={form.signature ?? ""}
             onChange={(e) => set("signature", e.target.value)}
-            placeholder={form.signatureHtml ? '<p><b>홍길동</b> · 소소도담<br><a href="https://example.com">example.com</a></p>' : "감사합니다.\n홍길동 드림"}
+            placeholder={form.signatureHtml ? '<p><b>홍길동</b> · 회사명<br><a href="https://example.com">example.com</a></p>' : "감사합니다.\n홍길동 드림"}
           />
           <div className="mt-1.5 text-[12px] text-mute">새 메일과 답장 본문 아래에 자동으로 붙습니다. HTML은 스크립트·스타일 시트 등 위험한 요소를 지우고 넣습니다.</div>
           {form.signatureHtml && sigPreview && (

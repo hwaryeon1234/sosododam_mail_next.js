@@ -1,7 +1,10 @@
 import SettingsApp from "@/components/settings/SettingsApp";
+import { getAppName } from "@/server/appSettings";
 
 export const dynamic = "force-dynamic";
-export const metadata = { title: "설정 · 소소도담 메일" };
+export async function generateMetadata() {
+  return { title: `설정 · ${getAppName()}` };
+}
 
 export default function SettingsPage() {
   return <SettingsApp />;

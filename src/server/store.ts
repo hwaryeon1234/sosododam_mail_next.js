@@ -453,10 +453,10 @@ export function getMessageRows(ids: number[]) {
   if (!ids.length) return [];
   return db()
     .prepare(
-      `SELECT m.id, m.account_id, m.folder_id, m.uid, f.path AS folder_path, f.special_use FROM messages m
+      `SELECT m.id, m.account_id, m.folder_id, m.uid, m.message_id, f.path AS folder_path, f.special_use FROM messages m
        JOIN folders f ON f.id = m.folder_id WHERE m.id IN (${ids.map(() => "?").join(",")})`,
     )
-    .all(...ids) as { id: number; account_id: number; folder_id: number; uid: number; folder_path: string; special_use: string | null }[];
+    .all(...ids) as { id: number; account_id: number; folder_id: number; uid: number; message_id: string | null; folder_path: string; special_use: string | null }[];
 }
 
 export function listAttachments(messageId: number): AttachmentDTO[] {

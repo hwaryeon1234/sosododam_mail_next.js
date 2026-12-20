@@ -1,6 +1,6 @@
 "use client";
 
-import { Check, CornerUpLeft, FolderInput, Inbox, Loader2, Mail, MailOpen, Minus, Paperclip, Search, ShieldAlert, Star, Trash2, X } from "lucide-react";
+import { ArrowDownToLine, Check, CornerUpLeft, FolderInput, Inbox, Loader2, Mail, MailOpen, Minus, Paperclip, Search, ShieldAlert, Star, Trash2, X } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { listDate } from "@/lib/format";
 import type { AccountDTO, FolderDTO, MessageAction, MessageSummary } from "@/lib/types";
@@ -88,6 +88,7 @@ export default function MessageList({
   onToggleCheck,
   onCheckAll,
   onBulk,
+  onFetchOlder,
 }: {
   title: string;
   subtitle?: string;
@@ -115,7 +116,25 @@ export default function MessageList({
   onToggleCheck: (m: MessageSummary, shift: boolean) => void;
   onCheckAll: (all: boolean) => void;
   onBulk: (action: MessageAction, targetFolderId?: number) => void;
+  /** 로컬 캐시를 다 봤을 때 서버에서 이전 메일 더 받기 (해당 범위에서만) */
+  onFetchOlder?: () => Promise<{ added: number; remaining: number }>;
 }) {
+  const [older, setOlder] = useState<{ busy: boolean; done: boolean; msg?: string }>({ busy: false, done: false });
+  useEffect(() => setOlder({ busy: false, done: false }), [title, subtitle]);
+  const fetchOlder = async () => {
+    if (!onFetchOlder || older.busy) return;
+    setOlder({ busy: true, done: false });
+    try {
+      const r = await onFetchOlder();
+      setOlder({
+        busy: false,
+        done: r.remaining === 0,
+        msg: r.added ? (r.remaining ? `${r.added.toLocaleString()}통을 더 받았습니다. 서버에 ${r.remaining.toLocaleString()}통이 더 있습니다.` : `${r.added.toLocaleString()}통을 더 받았습니다. 서버의 메일을 모두 받았습니다.`) : "서버에 더 오래된 메일이 없습니다.",
+      });
+    } catch (e) {
+      setOlder({ busy: false, done: false, msg: (e as Error).message });
+    }
+  };
   const [moveOpen, setMoveOpen] = useState(false);
   const selecting = checked.size > 0;
   const allState: "on" | "off" | "mixed" = !selecting ? "off" : items.length > 0 && items.every((m) => checked.has(m.id)) ? "on" : "mixed";
@@ -336,6 +355,21 @@ export default function MessageList({
           </div>
         )}
         <div ref={sentinel} className="h-px" />
+        {onFetchOlder && !hasMore && !loading && items.length > 0 && !query && (
+          <div className="flex flex-col items-center gap-2 px-4 py-6 text-center">
+            {!older.done && (
+              <button
+                onClick={() => void fetchOlder()}
+                disabled={older.busy}
+                className="label inline-flex h-9 items-center gap-2 rounded-[10px] border border-line bg-paper px-4 text-[13px] text-ink-2 transition-colors hover:bg-sand hover:text-strong disabled:opacity-60"
+              >
+                {older.busy ? <Loader2 size={15} strokeWidth={ICON_STROKE} className="animate-spin" /> : <ArrowDownToLine size={15} strokeWidth={ICON_STROKE} />}
+                {older.busy ? "받는 중" : "서버에서 이전 메일 더 받기"}
+              </button>
+            )}
+            <span className="text-[12px] text-mute">{older.msg ?? "이 기기에는 최근 메일만 저장되어 있습니다."}</span>
+          </div>
+        )}
         {loading && (
           <div className="flex justify-center py-5 text-mute">
             <Loader2 size={18} strokeWidth={ICON_STROKE} className="animate-spin" />

@@ -10,6 +10,7 @@ const FOLDER_LIMIT = Number(process.env.SYNC_FOLDER_LIMIT || 300);
 const PREFETCH_COUNT = 40; // 새로 동기화 후 본문 미리 받아둘 최근 메일 수
 const PREFETCH_MAX_SIZE = 2 * 1024 * 1024;
 const FOLDER_POLL_MS = 3 * 60 * 1000; // INBOX 외 폴더 주기 동기화
+const RECONCILE_INTERVAL_MS = 5 * 60 * 1000; // 기존 캐시 전체 플래그 대조 최소 간격
 const HEADER_QUERY = { uid: true, envelope: true, flags: true, internalDate: true, size: true, bodyStructure: true } as const;
 
 /** 상시 동기화할 특수 폴더 (나머지 폴더는 사용자가 열 때 동기화) */
@@ -23,7 +24,7 @@ function makeClient(c: AccountCredentials, idle = false): ImapFlow {
     auth: { user: c.username, pass: c.password },
     logger: false,
     emitLogs: false,
-    clientInfo: { name: "Sosododam Mail", version: "0.1.0" },
+    clientInfo: { name: "Web Mail", version: "0.1.0" },
     maxIdleTime: 4 * 60 * 1000, // 일부 서버/NAT가 오래된 IDLE을 끊으므로 주기적으로 재시작
     // IDLE 전용 연결은 명령이 끝나면 1초 뒤 바로 IDLE 진입 (기본값 15초 동안은 새 메일 푸시를 못 받음)
     autoIdleDelay: idle ? 1000 : undefined,
@@ -62,6 +63,10 @@ class AccountWorker {
   private inboxSyncing: Promise<void> | null = null;
   private prefetching = false;
   private inboxPath = "INBOX";
+  private reconcilePending = false;
+  /** 실행 취소로 되돌아오는 메일(Message-ID): 새 UID로 다시 나타나도 '새 메일' 알림을 띄우지 않음 */
+  private quietIds = new Map<string, number>();
+  private lastReconcile = new Map<number, number>();
   /** 계정별 동기화 개수 (설정값 없으면 환경 변수 기본값) */
   private inboxLimit: number;
   private folderLimit: number;
@@ -135,9 +140,10 @@ class AccountWorker {
       this.scheduleReconnect(this.error || "연결이 끊어졌습니다");
     });
     client.on("exists", (ev) => {
-      if (ev.count > ev.prevCount) this.queueInboxSync();
+      // 새 메일: 새 UID만 받으면 충분 (읽음 상태 변화는 IDLE의 FETCH 알림으로 따로 옴)
+      if (ev.count > ev.prevCount) this.queueInboxSync(false);
     });
-    client.on("expunge", () => this.queueInboxSync());
+    client.on("expunge", () => this.queueInboxSync(true));
     client.on("flags", (ev) => {
       const inbox = store.getSpecialFolder(this.id, "\\Inbox");
       if (!inbox) return;
@@ -146,7 +152,7 @@ class AccountWorker {
         store.refreshFolderCounts(inbox.id);
         emit({ type: "messages:changed", accountId: this.id, folderId: inbox.id });
       } else {
-        this.queueInboxSync();
+        this.queueInboxSync(true);
       }
     });
 
@@ -161,7 +167,7 @@ class AccountWorker {
       // 서버가 알려준 \Inbox 경로 우선, 없으면 표준 "INBOX"
       this.inboxPath = list.find((f) => f.specialUse === "\\Inbox")?.path ?? list.find((f) => f.path.toUpperCase() === "INBOX")?.path ?? "INBOX";
       await client.mailboxOpen(this.inboxPath);
-      await this.syncInbox();
+      await this.syncInbox(true);
       this.retry = 0;
       this.connectedSince = Date.now();
       this.setState("live");
@@ -201,12 +207,16 @@ class AccountWorker {
     void this.connectIdle();
   }
 
-  private queueInboxSync() {
+  /** reconcile=true면 기존 캐시 전체의 플래그·삭제까지 대조 (false여도 5분이 지났으면 대조) */
+  private queueInboxSync(reconcile = false) {
+    if (reconcile) this.reconcilePending = true;
     if (this.inboxSyncing) {
       this.inboxSyncQueued = true;
       return;
     }
-    this.inboxSyncing = this.syncInbox()
+    const force = this.reconcilePending;
+    this.reconcilePending = false;
+    this.inboxSyncing = this.syncInbox(force)
       .catch((e) => {
         this.error = errMsg(e);
       })
@@ -221,7 +231,7 @@ class AccountWorker {
       });
   }
 
-  private async syncInbox() {
+  private async syncInbox(reconcile: boolean) {
     const client = this.idleClient;
     if (!client?.usable) return;
     const folder = store.getSpecialFolder(this.id, "\\Inbox") ?? store.getFolderByPath(this.id, this.inboxPath);
@@ -229,7 +239,7 @@ class AccountWorker {
     // IDLE 연결은 이미 INBOX가 선택되어 있으므로 잠금만 획득
     const lock = await client.getMailboxLock(this.inboxPath);
     try {
-      await this.syncSelected(client, folder, this.inboxLimit, true);
+      await this.syncSelected(client, folder, this.inboxLimit, true, reconcile);
     } finally {
       lock.release();
     }
@@ -240,7 +250,7 @@ class AccountWorker {
    * 현재 선택된 폴더를 로컬 캐시와 맞춤.
    * 1) UIDVALIDITY 변경 시 전체 초기화  2) 새 UID 헤더 수신  3) 기존 범위 플래그 갱신 및 삭제 반영
    */
-  private async syncSelected(client: ImapFlow, folder: store.FolderRow, limit: number, notify: boolean) {
+  private async syncSelected(client: ImapFlow, folder: store.FolderRow, limit: number, notify: boolean, reconcile = true) {
     const mb = client.mailbox;
     if (!mb) return;
     const uidValidity = String(mb.uidValidity);
@@ -279,7 +289,10 @@ class AccountWorker {
     }
 
     // 기존 캐시 범위: 플래그 갱신 + 서버에서 사라진 메일 제거
-    if (!isInitial) {
+    // (메일 수가 많을수록 비싸므로 삭제 감지·연결 직후·수동 동기화·5분 경과 시에만)
+    const due = Date.now() - (this.lastReconcile.get(folder.id) ?? 0) > RECONCILE_INTERVAL_MS;
+    if (!isInitial && (reconcile || due)) {
+      this.lastReconcile.set(folder.id, Date.now());
       const minUid = store.minLocalUid(folder.id);
       const local = store.localUids(folder.id);
       const serverUids = new Set<number>();
@@ -304,15 +317,23 @@ class AccountWorker {
       let visible = added;
       let highlight = false;
       if (live) {
-        log(this.id, "info", `새 메일 ${added.length}통`);
-        // 차단 목록·필터 규칙 적용 (이동·자동 읽음·알림 제외 메일은 알림에서 뺌)
         const rows = new Map(added.map((id) => [id, store.getMessageRow(id)]));
+        // 실행 취소로 되돌아온 메일은 새 메일이 아님: 알림·규칙 모두 건너뜀
+        const now = Date.now();
+        for (const [mid, exp] of this.quietIds) if (exp < now) this.quietIds.delete(mid);
+        const restored = new Set(added.filter((id) => this.quietIds.has(rows.get(id)?.message_id ?? "")));
+        const fresh = added.filter((id) => !restored.has(id));
+        if (fresh.length) log(this.id, "info", `새 메일 ${fresh.length}통`);
+        if (restored.size) log(this.id, "info", `되돌린 메일 ${restored.size}통 반영`);
+        // 차단 목록·필터 규칙 적용 (이동·자동 읽음·알림 제외 메일은 알림에서 뺌)
         const { processNewMessages } = await import("./rules");
-        const res = await processNewMessages(this.id, added).catch((e) => {
-          log(this.id, "warn", `규칙 적용 실패: ${errMsg(e)}`);
-          return { quiet: new Set<number>(), highlight: new Set<number>() };
-        });
-        visible = added.filter((id) => !res.quiet.has(id) && !rows.get(id)?.seen);
+        const res = fresh.length
+          ? await processNewMessages(this.id, fresh).catch((e) => {
+              log(this.id, "warn", `규칙 적용 실패: ${errMsg(e)}`);
+              return { quiet: new Set<number>(), highlight: new Set<number>() };
+            })
+          : { quiet: new Set<number>(), highlight: new Set<number>() };
+        visible = fresh.filter((id) => !res.quiet.has(id) && !rows.get(id)?.seen);
         highlight = visible.some((id) => res.highlight.has(id));
         const latestRow = visible.length ? rows.get(visible[visible.length - 1]) : undefined;
         emit({
@@ -366,7 +387,7 @@ class AccountWorker {
     const folder = store.getFolder(folderId);
     if (!folder || !folder.selectable) return;
     if (folder.special_use === "\\Inbox" && this.idleClient?.usable) {
-      this.queueInboxSync();
+      this.queueInboxSync(true);
       return this.inboxSyncing ?? undefined;
     }
     await this.withFolder(folder.path, (c) => this.syncSelected(c, folder, this.folderLimit, false));
@@ -412,6 +433,38 @@ class AccountWorker {
         /* 다음 주기에 재시도 */
       }
     }
+  }
+
+  /**
+   * 로컬 캐시보다 오래된 메일 헤더를 서버에서 count통 더 받음 (동기화 범위 밖 메일 보기).
+   * 반환: 새로 받은 수, 서버에 남은 더 오래된 메일 수
+   */
+  async fetchOlder(folderId: number, count = 200): Promise<{ added: number; remaining: number }> {
+    const folder = store.getFolder(folderId);
+    if (!folder || !folder.selectable) return { added: 0, remaining: 0 };
+    return this.withFolder(folder.path, async (c) => {
+      const minUid = store.minLocalUid(folder.id);
+      const query = minUid > 1 ? { uid: `1:${minUid - 1}` } : minUid === 0 ? { all: true } : null;
+      if (!query) return { added: 0, remaining: 0 };
+      const found = await c.search(query, { uid: true });
+      const older = Array.isArray(found) ? found.filter((u) => minUid === 0 || u < minUid).sort((a, b) => a - b) : [];
+      const take = older.slice(-count);
+      if (!take.length) return { added: 0, remaining: 0 };
+      const msgs: FetchMessageObject[] = [];
+      for (const chunk of [take.slice(0, 100), take.slice(100, 200), take.slice(200)].filter((x) => x.length))
+        for await (const m of c.fetch(chunk.join(","), HEADER_QUERY, { uid: true })) msgs.push(m);
+      const added = store.upsertFetched(this.id, folder.id, msgs);
+      if (!folder.uidvalidity && c.mailbox) store.setFolderSync(folder.id, String(c.mailbox.uidValidity));
+      log(this.id, "info", `${folder.path}: 이전 메일 ${added.length}통 받음`);
+      emit({ type: "messages:changed", accountId: this.id, folderId: folder.id });
+      return { added: added.length, remaining: older.length - take.length };
+    });
+  }
+
+  /** 곧 다시 나타날 메일(실행 취소)의 알림을 1분 동안 끔 */
+  quietNotifications(messageIds: string[]) {
+    const exp = Date.now() + 60_000;
+    for (const m of messageIds) this.quietIds.set(m, exp);
   }
 
   /** 메일 원문을 받아 파싱 후 저장 */

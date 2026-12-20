@@ -92,7 +92,7 @@ interface MsgLite {
 }
 
 /** 쉼표로 구분한 키워드 중 하나라도 포함되면 일치 (대소문자 무시) */
-function matches(rule: RuleDTO, m: MsgLite): boolean {
+export function matches(rule: Pick<RuleDTO, "field" | "keyword">, m: Pick<MsgLite, "from_name" | "from_addr" | "subject">): boolean {
   const keys = rule.keyword
     .split(",")
     .map((k) => k.trim().toLowerCase())
