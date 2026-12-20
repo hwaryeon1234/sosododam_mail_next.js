@@ -30,6 +30,7 @@ import type { AccountDTO, AttachmentDTO, FolderDTO, MessageDetail, ThreadMessage
 import { folderIcon, folderLabel } from "./folderIcon";
 import HtmlFrame from "./HtmlFrame";
 import { Avatar, ColorDot, ICON_STROKE, IconButton, backdropAnim, cx, panelAnim, useMountTransition } from "./ui";
+import { useBackLayer } from "./useBackLayer";
 
 export type ComposeMode = "reply" | "replyAll" | "forward" | "draft";
 
@@ -70,6 +71,8 @@ export default function MessageView({
 }) {
   const [moveOpen, setMoveOpen] = useState(false);
   const [preview, setPreview] = useState<{ messageId: number; att: AttachmentDTO } | null>(null);
+  // 뒤로가기 버튼/제스처 = 열린 폴더 이동 메뉴 닫기
+  useBackLayer(moveOpen, () => setMoveOpen(false));
   const accountFolders = folders.filter((f) => f.accountId === message?.accountId && f.selectable && f.id !== message?.folderId);
   const currentFolder = folders.find((f) => f.id === message?.folderId);
   const isDraft = currentFolder?.specialUse === "\\Drafts";
@@ -150,7 +153,7 @@ export default function MessageView({
           {moveOpen && (
             <>
               <div className="fixed inset-0 z-30" onClick={() => setMoveOpen(false)} />
-              <div className="scroll-thin absolute top-11 left-0 z-40 max-h-[360px] w-[240px] overflow-y-auto rounded-[14px] border border-line bg-paper p-1.5 shadow-pop">
+              <div className="scroll-thin absolute top-11 left-0 z-40 max-h-[360px] w-[240px] overflow-y-auto rounded-[14px] border border-line bg-paper p-1.5 shadow-pop max-mid:fixed max-mid:inset-x-3 max-mid:top-auto max-mid:bottom-3 max-mid:z-[60] max-mid:max-h-[55dvh] max-mid:w-auto">
                 <div className="label px-2.5 py-1.5 text-[12px] font-semibold text-mute">이동할 폴더</div>
                 {accountFolders.map((f) => {
                   const Icon = folderIcon(f.specialUse);
@@ -161,7 +164,7 @@ export default function MessageView({
                         setMoveOpen(false);
                         onAction("move", f.id);
                       }}
-                      className="flex h-9 w-full items-center gap-2.5 rounded-[10px] px-2.5 text-left text-[13.5px] text-ink-2 hover:bg-sand-2 hover:text-ink"
+                      className="flex h-10 w-full items-center gap-2.5 rounded-[10px] px-2.5 text-left text-[13.5px] text-ink-2 hover:bg-sand-2 hover:text-ink"
                       title={f.path}
                     >
                       <Icon size={15} strokeWidth={ICON_STROKE} className="shrink-0" />
@@ -275,7 +278,7 @@ export function MessageBody({
         </div>
         <button
           onClick={() => setShowDetails((v) => !v)}
-          className="mt-0.5 flex max-w-full items-center gap-1 text-left text-[12.5px] text-mute hover:text-ink-2"
+          className="mt-0.5 flex max-w-full items-center gap-1 py-1.5 text-left text-[12.5px] text-mute hover:text-ink-2"
         >
           <span className="truncate">
             <span className="mid:hidden">{longDate(message.date)} · </span>받는 사람: {message.to.map(displayName).join(", ") || "(없음)"}
@@ -563,6 +566,8 @@ function AttachmentPreview({ messageId, att, onClose: onClosed }: { messageId: n
     setClosing(true);
     setTimeout(onClosed, 180);
   }, [onClosed]);
+  // 뒤로가기 버튼/제스처 = 미리보기 닫기
+  useBackLayer(true, onClose);
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if (e.key === "Escape") {

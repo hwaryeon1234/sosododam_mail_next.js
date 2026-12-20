@@ -3,6 +3,7 @@
 import { useRouter } from "next/navigation";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { api } from "@/lib/api";
+import { skipPopForNextNavigation } from "@/lib/backStack";
 import { draftFrom, draftFromSaved, newDraft, type ComposeDraft } from "@/lib/compose";
 import { showDesktopNotification } from "@/lib/notify";
 import type { AccountDTO, AccountStatus, FolderDTO, MessageAction, MessageDetail, MessageSummary, ThreadMessage } from "@/lib/types";
@@ -14,6 +15,7 @@ import MessageView, { type ComposeMode } from "./MessageView";
 import Sidebar from "./Sidebar";
 import SyncBadge from "./SyncBadge";
 import { Toasts, type ToastItem } from "./ui";
+import { useBackLayer } from "./useBackLayer";
 
 type ServerEvent =
   | { type: "hello" | "ping" | "accounts:changed" }
@@ -239,6 +241,7 @@ export default function MailApp({ authEnabled = false, initialAppName }: { authE
                 const id = ev.latest.id;
                 n.onclick = () => {
                   window.focus();
+                  setDrawer(false);
                   setScope("unified:inbox");
                   setSelectedId(id);
                 };
@@ -643,6 +646,9 @@ export default function MailApp({ authEnabled = false, initialAppName }: { authE
 
   // 좁은 창: 사이드바를 서랍으로
   const [drawer, setDrawer] = useState(false);
+  // 모바일 뒤로가기: 열린 본문 → 서랍 순으로 닫는다 (모달·작성창은 각 컴포넌트가 등록)
+  useBackLayer(selectedId != null, () => setSelectedId(null));
+  useBackLayer(drawer, () => setDrawer(false));
   useEffect(() => {
     if (!drawer) return;
     const onKey = (e: KeyboardEvent) => {
@@ -685,7 +691,16 @@ export default function MailApp({ authEnabled = false, initialAppName }: { authE
           setDrawer(false);
           openCompose();
         }}
-        onManage={() => router.push("/settings")}
+        onManage={() => {
+          if (drawer) {
+            // 서랍 히스토리 항목을 설정 화면이 그대로 대체하도록 replace 이동 (뒤로가기 → 메일함)
+            skipPopForNextNavigation();
+            setDrawer(false);
+            router.replace("/settings");
+          } else {
+            router.push("/settings");
+          }
+        }}
         onAddAccount={() => setManager({ open: true, mode: "new" })}
         onLogout={authEnabled ? () => void logout() : undefined}
         appName={appName}

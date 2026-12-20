@@ -61,7 +61,7 @@ export function Toggle({ checked, onChange, label }: { checked: boolean; onChang
       aria-checked={checked}
       aria-label={label || undefined}
       onClick={() => onChange(!checked)}
-      className="label inline-flex items-center gap-2 text-[13px] text-ink-2"
+      className="label relative inline-flex items-center gap-2 text-[13px] text-ink-2 after:absolute after:-inset-2 after:content-['']"
     >
       <span className={cx("relative h-5 w-9 rounded-full transition-colors", checked ? "bg-accent" : "bg-sand-3")}>
         <span className={cx("absolute top-0.5 h-4 w-4 rounded-full bg-white shadow transition-all", checked ? "left-[18px]" : "left-0.5")} />
@@ -191,7 +191,7 @@ export default function AccountForm({
                   key={p.key}
                   onClick={() => applyPreset(p.key)}
                   className={cx(
-                    "label h-8 rounded-full border px-3.5 text-[13px] transition-colors",
+                    "label h-9 rounded-full border px-3.5 text-[13px] transition-colors",
                     presetKey === p.key ? "border-accent bg-accent text-white" : "border-line bg-paper text-ink-2 hover:bg-sand",
                   )}
                 >
@@ -232,7 +232,7 @@ export default function AccountForm({
                 key={c}
                 aria-label={`색상 ${c}`}
                 onClick={() => set("color", c)}
-                className={cx("h-7 w-7 rounded-full ring-offset-2 transition-shadow", form.color === c && "ring-2 ring-ink")}
+                className={cx("relative h-9 w-9 rounded-full ring-offset-2 transition-shadow after:absolute after:-inset-1 after:content-['']", form.color === c && "ring-2 ring-ink")}
                 style={{ background: c }}
               />
             ))}
@@ -281,7 +281,7 @@ export default function AccountForm({
                 <button
                   key={o.label}
                   onClick={() => set("signatureHtml", o.v)}
-                  className={cx("label h-7 rounded-[8px] px-3", !!form.signatureHtml === o.v ? "bg-paper font-semibold text-strong shadow-card" : "text-ink-2")}
+                  className={cx("label h-8 rounded-[8px] px-3", !!form.signatureHtml === o.v ? "bg-paper font-semibold text-strong shadow-card" : "text-ink-2")}
                 >
                   {o.label}
                 </button>
@@ -343,7 +343,7 @@ export default function AccountForm({
             계정 삭제
           </Button>
         )}
-        <div className="ml-auto flex items-center gap-2">
+        <div className="ml-auto flex flex-wrap items-center justify-end gap-2 @max-xl:ml-0 @max-xl:w-full">
           <Button variant="ghost" onClick={onCancel}>
             취소
           </Button>

@@ -133,22 +133,22 @@ export default function AccountsTab({ ctx }: { ctx: SettingsCtx }) {
                   </span>
                   <span className={cx("badge rounded-full px-2 py-0.5 text-[11px] font-medium", badge.cls)}>{badge.text}</span>
                 </button>
-                <span className="flex flex-col opacity-60 group-hover:opacity-100">
+                <span className="flex shrink-0 flex-col opacity-70 group-hover:opacity-100">
                   <button
                     aria-label={`${a.name} 위로`}
                     disabled={i === 0}
                     onClick={() => move(a.id, -1)}
-                    className="rounded p-0.5 text-ink-2 hover:bg-sand-3 disabled:opacity-30"
+                    className="relative inline-flex h-7 w-7 items-center justify-center rounded-[8px] text-ink-2 hover:bg-sand-3 disabled:opacity-30 after:absolute after:-inset-1 after:content-['']"
                   >
-                    <ArrowUp size={13} strokeWidth={ICON_STROKE} />
+                    <ArrowUp size={14} strokeWidth={ICON_STROKE} />
                   </button>
                   <button
                     aria-label={`${a.name} 아래로`}
                     disabled={i === accounts.length - 1}
                     onClick={() => move(a.id, 1)}
-                    className="rounded p-0.5 text-ink-2 hover:bg-sand-3 disabled:opacity-30"
+                    className="relative inline-flex h-7 w-7 items-center justify-center rounded-[8px] text-ink-2 hover:bg-sand-3 disabled:opacity-30 after:absolute after:-inset-1 after:content-['']"
                   >
-                    <ArrowDown size={13} strokeWidth={ICON_STROKE} />
+                    <ArrowDown size={14} strokeWidth={ICON_STROKE} />
                   </button>
                 </span>
               </li>
@@ -161,9 +161,9 @@ export default function AccountsTab({ ctx }: { ctx: SettingsCtx }) {
       </section>
 
       <section className="min-w-0 flex-1 overflow-hidden rounded-[18px] border border-line bg-paper shadow-card">
-        <div className="flex items-center gap-2.5 border-b border-line px-6 py-4">
+        <div className="flex items-center gap-2.5 border-b border-line px-6 py-4 max-mid:px-4 max-mid:py-3.5">
           {current && <ColorDot color={current.color} size={10} />}
-          <h3 className="text-[15px] font-semibold text-strong">{selected === "new" ? "새 계정 추가" : current ? current.name : "계정을 선택하세요"}</h3>
+          <h3 className="min-w-0 flex-1 truncate text-[15px] font-semibold text-strong">{selected === "new" ? "새 계정 추가" : current ? current.name : "계정을 선택하세요"}</h3>
           {dirty && <span className="badge ml-auto text-[12px] text-warn">저장하지 않은 변경사항</span>}
         </div>
         {(selected === "new" || current) && (

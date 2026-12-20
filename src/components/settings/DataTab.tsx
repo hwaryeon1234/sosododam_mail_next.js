@@ -123,13 +123,13 @@ export default function DataTab({ ctx }: { ctx: SettingsCtx }) {
           <p className="mt-1.5 text-[12.5px] leading-relaxed text-ink-2">
             선택한 기간보다 오래된 메일의 본문과 첨부파일을 이 기기에서 지웁니다. 목록과 검색(제목·보낸 사람)은 그대로이며, 다시 열면 서버에서 받아옵니다.
           </p>
-          <div className="mt-4 flex items-center gap-2">
-            <div className="flex rounded-[10px] bg-sand p-0.5">
+          <div className="mt-4 flex flex-wrap items-center gap-2">
+            <div className="flex flex-wrap rounded-[10px] bg-sand p-0.5">
               {DAY_OPTIONS.map((d) => (
                 <button
                   key={d}
                   onClick={() => setDays(d)}
-                  className={cx("label h-8 rounded-[8px] px-2.5 text-[12.5px]", days === d ? "bg-paper font-semibold text-strong shadow-card" : "text-ink-2")}
+                  className={cx("label h-9 rounded-[8px] px-2.5 text-[12.5px]", days === d ? "bg-paper font-semibold text-strong shadow-card" : "text-ink-2")}
                 >
                   {d >= 365 ? "1년" : `${d}일`}
                 </button>

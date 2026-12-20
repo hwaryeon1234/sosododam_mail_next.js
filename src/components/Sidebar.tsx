@@ -52,7 +52,7 @@ function Row({
       onClick={onClick}
       title={title}
       className={cx(
-        "flex h-[34px] w-full items-center gap-2.5 rounded-[10px] pr-2.5 text-left text-[13.5px] transition-colors",
+        "flex h-9 w-full items-center gap-2.5 rounded-[10px] pr-2.5 text-left text-[13.5px] transition-colors",
         active ? "bg-sand-3 font-semibold text-strong" : "text-body hover:bg-sand-2 hover:text-strong",
       )}
       style={{ paddingLeft: 10 + indent * 14 }}
@@ -140,8 +140,8 @@ export default function Sidebar({
 
         <div className="label flex items-center justify-between px-2.5 pt-5 pb-1.5 text-[11.5px] font-semibold tracking-wide text-mute">
           <span>계정 {accounts.length > 0 && <span className="font-normal">{accounts.length}</span>}</span>
-          <button onClick={onAddAccount} title="계정 추가" aria-label="계정 추가" className="rounded-md p-1 hover:bg-sand-2 hover:text-ink">
-            <UserPlus size={14} strokeWidth={ICON_STROKE} />
+          <button onClick={onAddAccount} title="계정 추가" aria-label="계정 추가" className="-my-1.5 -mr-1 inline-flex h-9 w-9 items-center justify-center rounded-[10px] text-mute hover:bg-sand-2 hover:text-ink">
+            <UserPlus size={15} strokeWidth={ICON_STROKE} />
           </button>
         </div>
 
@@ -170,7 +170,7 @@ export default function Sidebar({
                 <button
                   onClick={() => toggle(a.id)}
                   aria-label={isOpen ? "폴더 접기" : "폴더 펼치기"}
-                  className="flex h-full w-7 shrink-0 items-center justify-center text-mute hover:text-ink"
+                  className="flex h-full w-8 shrink-0 items-center justify-center text-mute hover:text-ink"
                 >
                   <ChevronRight size={14} strokeWidth={ICON_STROKE} className={cx("transition-transform", isOpen && "rotate-90")} />
                 </button>

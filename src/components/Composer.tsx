@@ -24,6 +24,7 @@ import { signatureHtml, wrapBody, type ComposeDraft } from "@/lib/compose";
 import { TZ, fileSize, formatAddress } from "@/lib/format";
 import type { AccountDTO, Address } from "@/lib/types";
 import { ColorDot, ConfirmDialog, ICON_STROKE, IconButton, cx, panelAnim, useMountTransition, type ConfirmAction } from "./ui";
+import { useBackLayer } from "./useBackLayer";
 
 /** 쉼표로 구분된 주소 입력 + 마지막 토큰 자동완성 */
 function AddressInput({
@@ -327,6 +328,9 @@ export default function Composer({
     });
   };
 
+  // 모바일 뒤로가기 버튼/제스처 = 닫기(X) (내용이 있으면 저장 확인창)
+  useBackLayer(true, close);
+
   /** 삭제(휴지통 버튼): 작성 내용과 저장된 임시본까지 삭제 */
   const discard = () => {
     const doDiscard = async () => {
@@ -422,7 +426,7 @@ export default function Composer({
           <span className="label w-[68px] text-[13px] text-mute">받는 사람</span>
           <AddressInput value={to} onChange={setTo} autoFocus={!draft.to} />
           {!showCc && (
-            <button className="label text-[12.5px] text-mute hover:text-ink" onClick={() => setShowCc(true)}>
+            <button className="label -my-1 inline-flex h-9 shrink-0 items-center px-1 text-[12.5px] text-mute hover:text-ink" onClick={() => setShowCc(true)}>
               참조/숨은참조
             </button>
           )}
@@ -485,7 +489,7 @@ export default function Composer({
               <Paperclip size={13} strokeWidth={ICON_STROKE} />
               <span className="max-w-[180px] truncate">{f.filename}</span>
               <span className="text-mute">{fileSize(f.size)}</span>
-              <button aria-label="원본 첨부 제외" className="rounded-full p-0.5 text-mute hover:bg-sand-3 hover:text-ink" onClick={() => {
+              <button aria-label="원본 첨부 제외" className="relative rounded-full p-0.5 text-mute hover:bg-sand-3 hover:text-ink after:absolute after:-inset-1.5 after:content-['']" onClick={() => {
                   markDirty();
                   setKeepFwd(false);
                 }}>
@@ -500,7 +504,7 @@ export default function Composer({
               <span className="text-mute">{fileSize(f.size)}</span>
               <button
                 aria-label="첨부 삭제"
-                className="rounded-full p-0.5 text-mute hover:bg-sand-3 hover:text-ink"
+                className="relative rounded-full p-0.5 text-mute hover:bg-sand-3 hover:text-ink after:absolute after:-inset-1.5 after:content-['']"
                 onClick={() => setFiles((arr) => arr.filter((_, j) => j !== i))}
               >
                 <X size={13} strokeWidth={ICON_STROKE} />

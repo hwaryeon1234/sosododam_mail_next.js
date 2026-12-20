@@ -129,7 +129,7 @@ export default function ContactsTab({ ctx }: { ctx: SettingsCtx }) {
             <button
               key={k}
               onClick={() => setFilter(k)}
-              className={cx("label h-8 rounded-[9px] px-3 text-[13px]", filter === k ? "bg-paper font-semibold text-strong shadow-card" : "text-ink-2")}
+              className={cx("label h-9 rounded-[9px] px-3 text-[13px]", filter === k ? "bg-paper font-semibold text-strong shadow-card" : "text-ink-2")}
             >
               {label}
             </button>
@@ -160,7 +160,7 @@ export default function ContactsTab({ ctx }: { ctx: SettingsCtx }) {
               <div className="flex min-w-0 items-center gap-3">
                 <Avatar text={initials(c.name || c.email)} color={c.blocked ? "#b9b1a6" : "#8a7f72"} size={32} />
                 <div className="min-w-0">
-                  <div className="flex items-center gap-1.5">
+                  <div className="flex min-w-0 flex-wrap items-center gap-1.5">
                     <span className={cx("truncate text-[14px] font-semibold", c.blocked ? "text-mute line-through" : "text-strong")}>{c.name || c.email.split("@")[0]}</span>
                     {c.manual && <span className="badge rounded-full bg-sand-3 px-1.5 py-px text-[10.5px] text-ink-2">저장됨</span>}
                     {c.blocked && <span className="badge rounded-full bg-[#fbefed] px-1.5 py-px text-[10.5px] text-danger">차단</span>}
