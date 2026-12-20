@@ -1,4 +1,26 @@
-import type { AccountDTO, AccountInput, AccountStatus, ContactDTO, DataUsage, FolderDTO, MessageAction, MessageDetail, MessageSummary, RuleDTO, SyncLogEntry, ThreadMessage } from "./types";
+import type {
+  AccountDTO,
+  AccountInput,
+  AccountStatus,
+  ContactDTO,
+  DataUsage,
+  FolderDTO,
+  MailboxCounts,
+  MessageAction,
+  MessageDetail,
+  MessageSummary,
+  OutboxItemDTO,
+  OutboxRestore,
+  RuleDTO,
+  SyncLogEntry,
+  ThreadMessage,
+} from "./types";
+
+/** 발송 응답: 바로 보냈으면 ok, 대기열(보내기 취소·예약)에 넣었으면 queued */
+export interface SendResult {
+  ok?: boolean;
+  queued?: { id: number; sendAt: number; kind: "undo" | "scheduled" };
+}
 
 async function req<T>(url: string, init?: RequestInit): Promise<T> {
   const res = await fetch(url, {
@@ -35,7 +57,22 @@ export const api = {
   fetchOlder: (folderIds: number[]) =>
     req<{ added: number; remaining: number }>("/api/messages/older", { method: "POST", body: JSON.stringify({ folderIds }) }),
   undo: (undoId: string) => req<{ restored: number }>("/api/messages/undo", { method: "POST", body: JSON.stringify({ undoId }) }),
-  send: (fd: FormData) => req("/api/send", { method: "POST", body: fd }),
+  send: (fd: FormData) => req<SendResult>("/api/send", { method: "POST", body: fd }),
+  // ── 발송 대기열 (보내기 취소·예약 발송) ──
+  outbox: () => req<OutboxItemDTO[]>("/api/outbox"),
+  restoreOutbox: (id: number) => req<OutboxRestore>(`/api/outbox/${id}/restore`, { method: "POST" }),
+  deleteOutbox: (id: number) => req(`/api/outbox/${id}`, { method: "DELETE" }),
+  sendOutboxNow: (id: number) => req(`/api/outbox/${id}/send-now`, { method: "POST" }),
+  mailboxCounts: () => req<MailboxCounts>("/api/mailbox/counts"),
+  // ── 스누즈 ──
+  snooze: (ids: number[], until: number, expandThreads = false) =>
+    req<{ count: number; until: number }>("/api/snooze", { method: "POST", body: JSON.stringify({ ids, until, expandThreads }) }),
+  unsnooze: (ids: number[], expandThreads = false) =>
+    req<{ count: number }>("/api/snooze", { method: "POST", body: JSON.stringify({ ids, cancel: true, expandThreads }) }),
+  // ── 원격 이미지 항상 허용 ──
+  trustedSenders: () => req<{ email: string; createdAt: number }[]>("/api/trusted-senders"),
+  trustSender: (email: string) => req<{ email: string }>("/api/trusted-senders", { method: "POST", body: JSON.stringify({ email }) }),
+  untrustSender: (email: string) => req(`/api/trusted-senders?email=${encodeURIComponent(email)}`, { method: "DELETE" }),
   status: () => req<AccountStatus[]>("/api/status"),
   reconnect: () => req("/api/status", { method: "POST" }),
   syncNow: (accountId?: number, folderId?: number) =>
@@ -53,7 +90,9 @@ export const api = {
     req<{ recoveryCodes: string[] }>("/api/auth/otp/recovery", { method: "POST", body: JSON.stringify({ password, code }) }),
   revokeSession: (id: string) => req("/api/auth/sessions", { method: "POST", body: JSON.stringify({ id }) }),
   revokeOthers: () => req<{ revoked: number }>("/api/auth/sessions", { method: "POST", body: JSON.stringify({ others: true }) }),
-  appSettings: () => req<{ appName: string; defaultName: string }>("/api/settings/app"),
+  appSettings: () => req<{ appName: string; defaultName: string; undoSendSeconds: number }>("/api/settings/app"),
+  saveUndoSend: (undoSendSeconds: number) =>
+    req<{ undoSendSeconds: number }>("/api/settings/app", { method: "PUT", body: JSON.stringify({ undoSendSeconds }) }),
   saveAppName: (appName: string) => req<{ appName: string }>("/api/settings/app", { method: "PUT", body: JSON.stringify({ appName }) }),
   // ── 설정 ──
   reorderAccounts: (ids: number[]) => req("/api/accounts/order", { method: "PUT", body: JSON.stringify({ ids }) }),
@@ -78,4 +117,8 @@ export const api = {
 
 export function attachmentUrl(messageId: number, attId: number, inline = false) {
   return `/api/messages/${messageId}/attachments/${attId}${inline ? "?inline=1" : ""}`;
+}
+
+export function outboxAttachmentUrl(outboxId: number, attId: number) {
+  return `/api/outbox/${outboxId}/attachments/${attId}`;
 }

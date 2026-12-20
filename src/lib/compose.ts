@@ -1,4 +1,4 @@
-import type { AccountDTO, Address, AttachmentDTO, MessageDetail } from "./types";
+import type { AccountDTO, Address, AttachmentDTO, MessageDetail, OutboxRestore } from "./types";
 import { escapeHtml, formatAddress, longDate } from "./format";
 
 export interface ComposeDraft {
@@ -16,6 +16,10 @@ export interface ComposeDraft {
   forwardAttachments?: AttachmentDTO[];
   /** 이어 쓰는 임시보관 메일의 로컬 id (저장할 때마다 새 id로 교체됨) */
   draftId?: number;
+  /** 작성창을 열 때 미리 넣어 둘 첨부 파일 (발송 취소로 되돌린 메일) */
+  files?: File[];
+  /** 발송 취소·예약 취소로 되돌린 메일이면 true (제목 표시용) */
+  restored?: boolean;
 }
 
 const ALLOWED_TAGS = new Set([
@@ -187,5 +191,24 @@ export function draftFromSaved(m: MessageDetail): ComposeDraft {
     // 임시본의 첨부는 원본 메일 첨부처럼 다시 실어 보냄
     forwardAttachmentsFrom: files.length ? m.id : undefined,
     forwardAttachments: files,
+  };
+}
+
+/** 발송 취소·예약 취소: 대기열에서 꺼낸 내용으로 작성창을 다시 엶 (첨부는 파일로 다시 받아 둠) */
+export function draftFromOutbox(r: OutboxRestore, files: File[]): ComposeDraft {
+  return {
+    key: seq++,
+    accountId: r.accountId,
+    to: r.to,
+    cc: r.cc,
+    bcc: r.bcc,
+    subject: r.subject,
+    bodyHtml: r.html ? sanitizeForQuote(unwrapBody(r.html)) : "<div><br></div>",
+    inReplyTo: r.inReplyTo,
+    references: r.references,
+    replyToMessageId: r.replyToMessageId,
+    draftId: r.draftId,
+    files,
+    restored: true,
   };
 }

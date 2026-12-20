@@ -1,8 +1,8 @@
 "use client";
 
-import { ChevronDown, ChevronRight, CircleDot, Inbox, LogOut, PenSquare, Settings2, Star, UserPlus } from "lucide-react";
+import { AlarmClock, CalendarClock, ChevronDown, ChevronRight, CircleDot, Inbox, LogOut, PenSquare, Settings2, Star, UserPlus } from "lucide-react";
 import { useEffect, useState } from "react";
-import type { AccountDTO, AccountStatus, FolderDTO } from "@/lib/types";
+import type { AccountDTO, AccountStatus, FolderDTO, MailboxCounts } from "@/lib/types";
 import { folderIcon, folderLabel } from "./folderIcon";
 import { ColorDot, ICON_STROKE, cx } from "./ui";
 
@@ -74,6 +74,7 @@ export default function Sidebar({
   onAddAccount,
   onLogout,
   appName,
+  counts,
 }: {
   accounts: AccountDTO[];
   folders: FolderDTO[];
@@ -86,6 +87,7 @@ export default function Sidebar({
   onAddAccount: () => void;
   onLogout?: () => void;
   appName: string;
+  counts?: MailboxCounts;
 }) {
   const [expanded, setExpanded] = useState<Record<number, boolean>>({});
   const [moreOpen, setMoreOpen] = useState<Record<number, boolean>>({});
@@ -136,6 +138,25 @@ export default function Sidebar({
         <Row active={scope === "unified:flagged"} onClick={() => onScope("unified:flagged")}>
           <Star size={17} strokeWidth={ICON_STROKE} />
           <span className="truncate">별표</span>
+        </Row>
+        <Row active={scope === "unified:snoozed"} onClick={() => onScope("unified:snoozed")}>
+          <AlarmClock size={17} strokeWidth={ICON_STROKE} />
+          <span className="truncate">스누즈됨</span>
+          <Count n={counts?.snoozed ?? 0} />
+        </Row>
+        <Row active={scope === "outbox"} onClick={() => onScope("outbox")}>
+          <CalendarClock size={17} strokeWidth={ICON_STROKE} />
+          <span className="truncate">예약 발송</span>
+          {counts?.failed ? (
+            <span
+              className="badge ml-auto inline-flex h-[20px] items-center rounded-full bg-[#fbefed] px-2 text-[11.5px] font-semibold text-danger"
+              title="보내지 못한 메일이 있습니다"
+            >
+              실패 {counts.failed}
+            </span>
+          ) : (
+            <Count n={counts?.scheduled ?? 0} />
+          )}
         </Row>
 
         <div className="label flex items-center justify-between px-2.5 pt-5 pb-1.5 text-[11.5px] font-semibold tracking-wide text-mute">

@@ -1,6 +1,8 @@
 "use client";
 
 import {
+  AlarmClock,
+  AlarmClockOff,
   Archive,
   ArrowLeft,
   ChevronDown,
@@ -23,14 +25,18 @@ import {
   Star,
   Trash2,
 } from "lucide-react";
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { api, attachmentUrl } from "@/lib/api";
 import { addressList, displayName, escapeHtml, fileSize, formatAddress, initials, listDate, longDate } from "@/lib/format";
+import { markHtmlFragment, splitHighlight } from "@/lib/highlight";
+import { checkPhishing, type PhishingReason } from "@/lib/phishing";
+import { snoozeOptions, whenLabel } from "@/lib/when";
 import type { AccountDTO, AttachmentDTO, FolderDTO, MessageDetail, ThreadMessage } from "@/lib/types";
 import { folderIcon, folderLabel } from "./folderIcon";
 import HtmlFrame from "./HtmlFrame";
 import { Avatar, ColorDot, ICON_STROKE, IconButton, backdropAnim, cx, panelAnim, useMountTransition } from "./ui";
 import { useBackLayer } from "./useBackLayer";
+import WhenPicker from "./WhenPicker";
 
 export type ComposeMode = "reply" | "replyAll" | "forward" | "draft";
 
@@ -53,6 +59,13 @@ export default function MessageView({
   onBack,
   thread,
   onComposeFor,
+  canSnooze,
+  onSnooze,
+  onUnsnooze,
+  highlight,
+  trustedNow,
+  onTrustSender,
+  emptyText,
 }: {
   message: MessageDetail | null;
   loading: boolean;
@@ -68,8 +81,30 @@ export default function MessageView({
   thread?: ThreadMessage[] | null;
   /** 대화 안의 특정 메일에 답장·전달 */
   onComposeFor: (mode: ComposeMode, m: MessageDetail) => void;
+  /** 받은편지함 메일이면 스누즈 가능 */
+  canSnooze?: boolean;
+  onSnooze?: (until: number) => void;
+  onUnsnooze?: () => void;
+  /** 검색어 하이라이트 단어 */
+  highlight?: string[];
+  /** 이 화면에서 '항상 허용'한 보낸 사람 (소문자) */
+  trustedNow?: Set<string>;
+  onTrustSender?: (email: string) => void;
+  /** 메일을 고르지 않았을 때 안내 문구 (없으면 단축키 안내) */
+  emptyText?: string;
 }) {
   const [moveOpen, setMoveOpen] = useState(false);
+  const [snoozeOpen, setSnoozeOpen] = useState(false);
+  const snoozeBtn = useRef<HTMLDivElement>(null);
+  // 툴바는 가로 스크롤 영역이라 안에 띄운 메뉴가 잘림 → 넓은 창에서는 화면 기준으로 띄움
+  const moveBtn = useRef<HTMLDivElement>(null);
+  const [movePos, setMovePos] = useState<React.CSSProperties | undefined>(undefined);
+  const toggleMove = () => {
+    const r = moveBtn.current?.getBoundingClientRect();
+    if (r && window.innerWidth >= 820) setMovePos({ position: "fixed", top: r.bottom + 6, left: Math.max(12, Math.min(r.left, window.innerWidth - 252)) });
+    else setMovePos(undefined);
+    setMoveOpen((v) => !v);
+  };
   const [preview, setPreview] = useState<{ messageId: number; att: AttachmentDTO } | null>(null);
   // 뒤로가기 버튼/제스처 = 열린 폴더 이동 메뉴 닫기
   useBackLayer(moveOpen, () => setMoveOpen(false));
@@ -96,6 +131,11 @@ export default function MessageView({
           <Loader2 size={22} strokeWidth={ICON_STROKE} className="animate-spin" />
         ) : error ? (
           <div className="max-w-sm rounded-[14px] bg-sand px-5 py-4 text-center text-[13.5px] text-ink-2">{error}</div>
+        ) : emptyText ? (
+          <>
+            <Mail size={36} strokeWidth={1.25} />
+            <div className="mt-3 max-w-[320px] text-center text-[13.5px]">{emptyText}</div>
+          </>
         ) : (
           <>
             <Mail size={36} strokeWidth={1.25} />
@@ -148,12 +188,15 @@ export default function MessageView({
         {hasArchive && <IconButton icon={Archive} label="보관 (E)" onClick={() => onAction("archive")} />}
         <IconButton icon={Trash2} label="삭제 (#)" onClick={() => onAction("delete")} />
         {hasJunk && !isJunk && <IconButton icon={ShieldAlert} label="스팸으로 이동" onClick={() => onAction("spam")} />}
-        <div className="relative">
-          <IconButton icon={FolderInput} label="폴더 이동" active={moveOpen} onClick={() => setMoveOpen((v) => !v)} />
+        <div className="relative" ref={moveBtn}>
+          <IconButton icon={FolderInput} label="폴더 이동" active={moveOpen} onClick={toggleMove} />
           {moveOpen && (
             <>
               <div className="fixed inset-0 z-30" onClick={() => setMoveOpen(false)} />
-              <div className="scroll-thin absolute top-11 left-0 z-40 max-h-[360px] w-[240px] overflow-y-auto rounded-[14px] border border-line bg-paper p-1.5 shadow-pop max-mid:fixed max-mid:inset-x-3 max-mid:top-auto max-mid:bottom-3 max-mid:z-[60] max-mid:max-h-[55dvh] max-mid:w-auto">
+              <div
+                style={movePos}
+                className="scroll-thin absolute top-11 left-0 z-40 max-h-[360px] w-[240px] overflow-y-auto rounded-[14px] border border-line bg-paper p-1.5 shadow-pop max-mid:fixed max-mid:inset-x-3 max-mid:top-auto max-mid:bottom-3 max-mid:z-[60] max-mid:max-h-[55dvh] max-mid:w-auto"
+              >
                 <div className="label px-2.5 py-1.5 text-[12px] font-semibold text-mute">이동할 폴더</div>
                 {accountFolders.map((f) => {
                   const Icon = folderIcon(f.specialUse);
@@ -188,13 +231,37 @@ export default function MessageView({
           onClick={() => onAction(message.flagged ? "unflag" : "flag")}
           className={message.flagged ? "[&_svg]:fill-star [&_svg]:text-star" : ""}
         />
+        {message.snoozeUntil && onUnsnooze ? (
+          <IconButton icon={AlarmClockOff} label="스누즈 해제" onClick={onUnsnooze} />
+        ) : (
+          canSnooze &&
+          onSnooze && (
+            <div className="relative" ref={snoozeBtn}>
+              <IconButton icon={AlarmClock} label="스누즈 (나중에 다시 알림)" active={snoozeOpen} onClick={() => setSnoozeOpen((v) => !v)} />
+              {snoozeOpen && (
+                <WhenPicker
+                  title="다시 알릴 시각"
+                  options={snoozeOptions()}
+                  confirmLabel="스누즈"
+                  anchorRef={snoozeBtn}
+                  onClose={() => setSnoozeOpen(false)}
+                  onPick={(at) => {
+                    setSnoozeOpen(false);
+                    onSnooze(at);
+                  }}
+                />
+              )}
+            </div>
+          )
+        )}
         {loading && <Loader2 size={16} strokeWidth={ICON_STROKE} className="ml-auto animate-spin text-mute" />}
       </div>
 
       <div className="scroll-thin min-h-0 flex-1 overflow-y-auto">
         <article className="mx-auto max-w-[880px] px-8 pt-7 pb-16 max-mid:px-4 max-mid:pt-5">
           <div className="mb-5 flex items-start gap-3">
-            <h2 className="min-w-0 flex-1 text-[22px] leading-snug font-bold tracking-tight">{(thread && thread.length > 1 ? message.subject.replace(SUBJECT_PREFIX, "") : message.subject) || "(제목 없음)"}
+            <h2 className="min-w-0 flex-1 text-[22px] leading-snug font-bold tracking-tight">
+              <Highlighted text={(thread && thread.length > 1 ? message.subject.replace(SUBJECT_PREFIX, "") : message.subject) || "(제목 없음)"} terms={highlight} />
               {thread && thread.length > 1 && (
                 <span className="badge ml-2 inline-flex translate-y-[-2px] items-center rounded-full bg-sand-2 px-2 py-0.5 align-middle text-[12px] font-semibold text-ink-2">
                   대화 {thread.length}통
@@ -212,6 +279,20 @@ export default function MessageView({
             )}
           </div>
 
+          {message.snoozeUntil && (
+            <div className="mb-5 flex flex-wrap items-center gap-x-3 gap-y-2 rounded-[14px] bg-sand px-4 py-3">
+              <AlarmClock size={17} strokeWidth={ICON_STROKE} className="shrink-0 text-warn" />
+              <span className="min-w-0 flex-1 text-[13.5px] text-ink-2">
+                {whenLabel(message.snoozeUntil)}에 받은편지함으로 돌아옵니다.
+              </span>
+              {onUnsnooze && (
+                <button onClick={onUnsnooze} className="label inline-flex h-9 items-center rounded-[10px] px-2.5 text-[13px] font-semibold text-ink hover:bg-sand-2">
+                  스누즈 해제
+                </button>
+              )}
+            </div>
+          )}
+
           {thread && thread.length > 1 ? (
             <Conversation
               thread={thread}
@@ -220,6 +301,9 @@ export default function MessageView({
               blockRemote={blockRemote}
               onComposeFor={onComposeFor}
               onPreview={(messageId, att) => setPreview({ messageId, att })}
+              highlight={highlight}
+              trustedNow={trustedNow}
+              onTrustSender={onTrustSender}
             />
           ) : (
             <MessageBody
@@ -229,6 +313,9 @@ export default function MessageView({
               isDraft={isDraft}
               onCompose={onCompose}
               onPreview={(att) => setPreview({ messageId: message.id, att })}
+              highlight={highlight}
+              trustedNow={trustedNow}
+              onTrustSender={onTrustSender}
             />
           )}
 
@@ -253,6 +340,9 @@ export function MessageBody({
   isDraft,
   onCompose,
   onPreview,
+  highlight,
+  trustedNow,
+  onTrustSender,
 }: {
   message: MessageDetail;
   account?: AccountDTO;
@@ -260,9 +350,21 @@ export function MessageBody({
   isDraft: boolean;
   onCompose: (mode: ComposeMode) => void;
   onPreview: (att: AttachmentDTO) => void;
+  highlight?: string[];
+  trustedNow?: Set<string>;
+  onTrustSender?: (email: string) => void;
 }) {
   const [showDetails, setShowDetails] = useState(false);
   const files = useMemo(() => message.attachments.filter((a) => !a.inline), [message]);
+  const phishing = useMemo(
+    () => checkPhishing({ fromName: message.fromName, fromAddr: message.fromAddr, replyTo: message.replyTo }),
+    [message.fromName, message.fromAddr, message.replyTo],
+  );
+  const trusted = message.senderTrusted || (!!message.fromAddr && !!trustedNow?.has(message.fromAddr.toLowerCase()));
+  const plainHtml = useMemo(() => {
+    const base = linkify(message.text || "(본문 없음)");
+    return highlight?.length ? markHtmlFragment(base, highlight) : base;
+  }, [message.text, highlight]);
   const from = { name: message.fromName, address: message.fromAddr };
   return (
     <>
@@ -315,6 +417,8 @@ export function MessageBody({
         )}
       </div>
     </div>
+
+    {phishing.length > 0 && <PhishingBanner reasons={phishing} fromAddr={message.fromAddr} />}
 
     {isDraft && (
       <div className="mb-6 flex items-center gap-3 rounded-[14px] bg-sand px-4 py-3">
@@ -387,9 +491,18 @@ export function MessageBody({
 
     <div className="rounded-[var(--radius-card)] border border-line bg-white p-6 max-mid:p-4">
       {message.html ? (
-        <HtmlFrame html={message.html} messageId={message.id} attachments={message.attachments} blockRemote={blockRemote} />
+        <HtmlFrame
+          html={message.html}
+          messageId={message.id}
+          attachments={message.attachments}
+          blockRemote={blockRemote}
+          trusted={trusted}
+          // 피싱이 의심되는 메일은 보낸 사람을 신뢰 목록에 넣지 않도록 '항상 허용'을 숨김
+          onTrustSender={phishing.length === 0 && message.fromAddr && onTrustSender ? () => onTrustSender(message.fromAddr) : undefined}
+          highlight={highlight}
+        />
       ) : (
-        <div className="plain-body" dangerouslySetInnerHTML={{ __html: linkify(message.text || "(본문 없음)") }} />
+        <div className="plain-body" dangerouslySetInnerHTML={{ __html: plainHtml }} />
       )}
     </div>
 
@@ -407,6 +520,9 @@ function Conversation({
   blockRemote,
   onComposeFor,
   onPreview,
+  highlight,
+  trustedNow,
+  onTrustSender,
 }: {
   thread: ThreadMessage[];
   rep: MessageDetail;
@@ -414,6 +530,9 @@ function Conversation({
   blockRemote: boolean;
   onComposeFor: (mode: ComposeMode, m: MessageDetail) => void;
   onPreview: (messageId: number, att: AttachmentDTO) => void;
+  highlight?: string[];
+  trustedNow?: Set<string>;
+  onTrustSender?: (email: string) => void;
 }) {
   const key = thread.map((m) => m.id).join(",");
   const initialOpen = useMemo(() => {
@@ -534,6 +653,9 @@ function Conversation({
                 isDraft={m.folderSpecial === "\\Drafts"}
                 onCompose={(mode) => onComposeFor(mode, d)}
                 onPreview={(att) => onPreview(d.id, att)}
+                highlight={highlight}
+                trustedNow={trustedNow}
+                onTrustSender={onTrustSender}
               />
             ) : errors.has(m.id) ? (
               <div className="rounded-[12px] bg-sand px-4 py-3 text-[13px] text-ink-2">{errors.get(m.id)}</div>
@@ -621,5 +743,51 @@ function QuickReply({ icon: Icon, label, onClick }: { icon: typeof Reply; label:
       <Icon size={16} strokeWidth={ICON_STROKE} />
       {label}
     </button>
+  );
+}
+
+/** 검색어를 강조한 제목 */
+function Highlighted({ text, terms }: { text: string; terms?: string[] }) {
+  if (!terms?.length) return <>{text}</>;
+  return (
+    <>
+      {splitHighlight(text, terms).map((p, i) =>
+        p.hit ? (
+          <mark key={i} className="sdm-hl">
+            {p.text}
+          </mark>
+        ) : (
+          <span key={i}>{p.text}</span>
+        ),
+      )}
+    </>
+  );
+}
+
+/** 피싱 주의 배너: 회신 주소의 도메인이 다르거나 표시 이름에 다른 주소가 들어 있는 메일 */
+function PhishingBanner({ reasons, fromAddr }: { reasons: PhishingReason[]; fromAddr: string }) {
+  return (
+    <div role="alert" className="mb-6 rounded-[14px] border border-[#f0d9b5] bg-[#fdf6ea] px-4 py-3.5">
+      <div className="flex items-center gap-2 text-[14px] font-semibold text-[#8a4b0f]">
+        <ShieldAlert size={17} strokeWidth={ICON_STROKE} className="shrink-0" />
+        보낸 사람을 확인해 주세요
+      </div>
+      <ul className="mt-1.5 space-y-1 pl-[25px] text-[13px] leading-relaxed text-[#6b4a22]">
+        {reasons.map((r, i) => (
+          <li key={i} className="list-disc">
+            {r.kind === "reply-to-domain" ? (
+              <>
+                답장은 보낸 사람 도메인({r.fromDomain})이 아닌 다른 도메인의 회신 주소(<b className="font-semibold">{r.replyTo}</b>)로 갑니다.
+              </>
+            ) : (
+              <>
+                보낸 사람 이름에 다른 주소(<b className="font-semibold">{r.shown}</b>)가 들어 있지만, 실제로 보낸 주소는 <b className="font-semibold">{r.actual || fromAddr}</b>입니다.
+              </>
+            )}
+          </li>
+        ))}
+      </ul>
+      <p className="mt-1.5 pl-[25px] text-[12.5px] text-[#6b4a22]">링크를 누르거나 답장하기 전에, 아는 사람이 보낸 메일이 맞는지 확인해 주세요.</p>
+    </div>
   );
 }

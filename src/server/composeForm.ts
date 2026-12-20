@@ -2,7 +2,8 @@ import type { SendInput } from "./actions";
 import { intParam } from "./http";
 
 /** 메일 작성 폼(multipart) 파싱: 발송·임시 저장 공용 */
-export async function parseComposeForm(req: Request): Promise<SendInput & { draftId?: number }> {
+/** sendAt: 예약 발송 시각 (UTC epoch ms, 발송에서만 사용) */
+export async function parseComposeForm(req: Request): Promise<SendInput & { draftId?: number; sendAt?: number }> {
   const fd = await req.formData();
   const s = (k: string) => (fd.get(k) as string | null) ?? "";
   const files = fd.getAll("files").filter((f): f is File => typeof f !== "string");
@@ -22,6 +23,7 @@ export async function parseComposeForm(req: Request): Promise<SendInput & { draf
     replyToMessageId: intParam(s("replyToMessageId")),
     forwardAttachmentsFrom: intParam(s("forwardAttachmentsFrom")),
     draftId: intParam(s("draftId")),
+    sendAt: intParam(s("sendAt")),
     attachments,
   };
 }

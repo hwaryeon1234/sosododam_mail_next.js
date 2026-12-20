@@ -91,6 +91,12 @@ export interface MessageSummary {
   /** 대화 안에 별표 메일이 있는지 */
   threadFlagged?: boolean;
   threadAttachments?: boolean;
+  /** 목록 정렬·페이지 커서 값 (보통 date와 같고, 스누즈에서 돌아온 메일은 돌아온 시각) */
+  sortKey?: number;
+  /** 스누즈 중이면 다시 알릴 시각 */
+  snoozeUntil?: number | null;
+  /** 스누즈에서 받은편지함으로 돌아온 시각 */
+  snoozeWokeAt?: number | null;
 }
 
 /** 대화 보기의 메일 한 통 */
@@ -119,6 +125,8 @@ export interface MessageDetail extends MessageSummary {
   text: string | null;
   attachments: AttachmentDTO[];
   folderPath: string;
+  /** 보낸 사람이 '원격 이미지 항상 허용' 목록에 있는지 */
+  senderTrusted: boolean;
 }
 
 export type AccountState = "connecting" | "syncing" | "live" | "error" | "offline";
@@ -186,8 +194,44 @@ export interface DataUsage {
 
 /** 메일 목록 조회 범위 */
 export type MailboxScope =
-  | { kind: "unified"; role: "inbox" | "unread" | "flagged" }
+  | { kind: "unified"; role: "inbox" | "unread" | "flagged" | "snoozed" }
   | { kind: "folder"; folderId: number }
   | { kind: "account-inbox"; accountId: number };
 
 export type MessageAction = "seen" | "unseen" | "flag" | "unflag" | "delete" | "move" | "archive" | "spam";
+
+/** 발송 대기열(보내기 취소 대기·예약 발송·발송 실패) */
+export interface OutboxItemDTO {
+  id: number;
+  accountId: number;
+  kind: "undo" | "scheduled";
+  status: "pending" | "sending" | "failed";
+  sendAt: number;
+  subject: string;
+  to: string;
+  attachmentCount: number;
+  lastError: string | null;
+}
+
+/** 발송 대기열에서 작성창으로 되돌릴 때 받는 내용 */
+export interface OutboxRestore {
+  id: number;
+  accountId: number;
+  to: string;
+  cc: string;
+  bcc: string;
+  subject: string;
+  html: string;
+  inReplyTo?: string;
+  references?: string;
+  replyToMessageId?: number;
+  draftId?: number;
+  attachments: { id: number; filename: string; contentType: string; size: number }[];
+}
+
+/** 사이드바 보조 메일함 개수 */
+export interface MailboxCounts {
+  snoozed: number;
+  scheduled: number;
+  failed: number;
+}

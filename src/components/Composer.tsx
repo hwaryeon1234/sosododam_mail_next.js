@@ -2,6 +2,7 @@
 
 import {
   Bold,
+  CalendarClock,
   Italic,
   Link2,
   List,
@@ -19,12 +20,14 @@ import {
   X,
 } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
-import { api } from "@/lib/api";
+import { api, type SendResult } from "@/lib/api";
 import { signatureHtml, wrapBody, type ComposeDraft } from "@/lib/compose";
 import { TZ, fileSize, formatAddress } from "@/lib/format";
 import type { AccountDTO, Address } from "@/lib/types";
+import { scheduleOptions } from "@/lib/when";
 import { ColorDot, ConfirmDialog, ICON_STROKE, IconButton, cx, panelAnim, useMountTransition, type ConfirmAction } from "./ui";
 import { useBackLayer } from "./useBackLayer";
+import WhenPicker from "./WhenPicker";
 
 /** 쉼표로 구분된 주소 입력 + 마지막 토큰 자동완성 */
 function AddressInput({
@@ -121,7 +124,8 @@ export default function Composer({
   draft: ComposeDraft;
   accounts: AccountDTO[];
   onClose: () => void;
-  onSent: () => void;
+  /** 보냄 (queued가 있으면 보내기 취소 대기·예약 발송으로 대기열에 들어감) */
+  onSent: (queued?: SendResult["queued"]) => void;
   onError: (msg: string) => void;
   onDraftSaved?: (msg: string) => void;
 }) {
@@ -131,7 +135,7 @@ export default function Composer({
   const [bcc, setBccRaw] = useState(draft.bcc);
   const [showCc, setShowCc] = useState(!!(draft.cc || draft.bcc));
   const [subject, setSubjectRaw] = useState(draft.subject);
-  const [files, setFilesRaw] = useState<File[]>([]);
+  const [files, setFilesRaw] = useState<File[]>(() => draft.files ?? []);
   const setTo = (v: string) => (markDirty(), setToRaw(v));
   const setCc = (v: string) => (markDirty(), setCcRaw(v));
   const setBcc = (v: string) => (markDirty(), setBccRaw(v));
@@ -275,22 +279,29 @@ export default function Composer({
   // 확인창 (브라우저 confirm 대신)
   const [ask, setAsk] = useState<{ title: string; message?: string; actions: ConfirmAction[] } | null>(null);
 
-  const send = async (skipSubjectCheck = false) => {
+  const [scheduleOpen, setScheduleOpen] = useState(false);
+
+  /** sendAt이 있으면 예약 발송 */
+  const send = async (skipSubjectCheck = false, sendAt?: number) => {
     if (sending) return;
     if (!accountId) return onError("보내는 계정을 선택해 주세요.");
     if (!to.trim()) return onError("받는 사람을 입력해 주세요.");
     if (!subject.trim() && !skipSubjectCheck) {
       setAsk({
-        title: "제목 없이 보낼까요?",
+        title: sendAt ? "제목 없이 예약할까요?" : "제목 없이 보낼까요?",
         message: "제목이 비어 있습니다. 받는 사람이 메일 내용을 알아보기 어려울 수 있어요.",
-        actions: [{ label: "그대로 보내기", variant: "primary", onClick: () => (setAsk(null), void send(true)) }],
+        actions: [
+          { label: sendAt ? "그대로 예약하기" : "그대로 보내기", variant: "primary", onClick: () => (setAsk(null), void send(true, sendAt)) },
+        ],
       });
       return;
     }
     setSending(true);
     try {
-      await api.send(buildForm(false));
-      leave(onSent);
+      const fd = buildForm(false);
+      if (sendAt) fd.set("sendAt", String(sendAt));
+      const res = await api.send(fd);
+      leave(() => onSent(res.queued));
     } catch (e) {
       onError((e as Error).message);
     } finally {
@@ -385,12 +396,14 @@ export default function Composer({
       onDrop={(e) => {
         e.preventDefault();
         setDragOver(false);
-        if (e.dataTransfer.files.length) setFiles((f) => [...f, ...Array.from(e.dataTransfer.files)]);
+        // 드롭 이벤트가 끝나면 dataTransfer.files를 읽을 수 없으므로 지금 배열로 복사
+        const dropped = Array.from(e.dataTransfer.files);
+        if (dropped.length) setFiles((f) => [...f, ...dropped]);
       }}
     >
       <div className="flex h-12 shrink-0 items-center justify-between border-b border-line bg-sand px-4">
         <span className="text-[14px] font-semibold">
-          {draft.draftId ? "임시 저장된 메일" : draft.replyToMessageId ? "답장" : draft.forwardAttachmentsFrom ? "전달" : "새 메일"}
+          {draft.restored ? "보내지 않은 메일" : draft.draftId ? "임시 저장된 메일" : draft.replyToMessageId ? "답장" : draft.forwardAttachmentsFrom ? "전달" : "새 메일"}
         </span>
         <div className="flex items-center">
           <IconButton
@@ -523,14 +536,42 @@ export default function Composer({
           {sending ? <Loader2 size={16} strokeWidth={ICON_STROKE} className="animate-spin" /> : <Send size={16} strokeWidth={ICON_STROKE} />}
           {sending ? "보내는 중" : "보내기"}
         </button>
+        <div className="relative">
+          <button
+            onClick={() => setScheduleOpen((v) => !v)}
+            disabled={sending}
+            aria-expanded={scheduleOpen}
+            className="label inline-flex h-10 items-center gap-1.5 rounded-[11px] border border-line px-3.5 text-[13.5px] text-ink-2 transition-colors hover:bg-sand hover:text-ink disabled:opacity-60 max-mid:px-3"
+            title="예약 발송"
+            aria-label="예약 발송"
+          >
+            <CalendarClock size={15} strokeWidth={ICON_STROKE} />
+            <span className="max-[380px]:hidden">예약 발송</span>
+          </button>
+          {scheduleOpen && (
+            <WhenPicker
+              title="보낼 시각"
+              options={scheduleOptions()}
+              confirmLabel="예약"
+              className="bottom-12 left-0"
+              onClose={() => setScheduleOpen(false)}
+              onPick={(at) => {
+                setScheduleOpen(false);
+                void send(false, at);
+              }}
+            />
+          )}
+        </div>
         <button
           onClick={() => void saveDraft(true)}
           disabled={saving || sending}
-          className="label inline-flex h-10 items-center gap-1.5 rounded-[11px] border border-line px-3.5 text-[13.5px] text-ink-2 transition-colors hover:bg-sand hover:text-ink disabled:opacity-60"
+          className="label inline-flex h-10 items-center gap-1.5 rounded-[11px] border border-line px-3.5 text-[13.5px] text-ink-2 transition-colors hover:bg-sand hover:text-ink disabled:opacity-60 max-mid:w-10 max-mid:justify-center max-mid:px-0"
           title="임시 저장 (⌘/Ctrl + S)"
+          aria-label="임시 저장"
         >
           {saving ? <Loader2 size={15} strokeWidth={ICON_STROKE} className="animate-spin" /> : <Save size={15} strokeWidth={ICON_STROKE} />}
-          임시 저장
+          {/* 좁은 창에서는 버튼이 넘치지 않도록 아이콘만 */}
+          <span className="max-mid:hidden">임시 저장</span>
         </button>
         <span className="label hidden text-[12px] text-mute md:inline">
           {saving
@@ -545,8 +586,9 @@ export default function Composer({
           multiple
           className="hidden"
           onChange={(e) => {
-            const list = e.target.files;
-            if (list) setFiles((f) => [...f, ...Array.from(list)]);
+            // value를 비우면 FileList도 비므로 먼저 배열로 복사
+            const picked = Array.from(e.target.files ?? []);
+            if (picked.length) setFiles((f) => [...f, ...picked]);
             e.target.value = "";
           }}
         />

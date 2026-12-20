@@ -2,16 +2,19 @@
 
 import { useRouter } from "next/navigation";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { api } from "@/lib/api";
+import { api, outboxAttachmentUrl, type SendResult } from "@/lib/api";
 import { skipPopForNextNavigation } from "@/lib/backStack";
-import { draftFrom, draftFromSaved, newDraft, type ComposeDraft } from "@/lib/compose";
+import { draftFrom, draftFromOutbox, draftFromSaved, newDraft, wrapBody, type ComposeDraft } from "@/lib/compose";
 import { showDesktopNotification } from "@/lib/notify";
-import type { AccountDTO, AccountStatus, FolderDTO, MessageAction, MessageDetail, MessageSummary, ThreadMessage } from "@/lib/types";
+import { highlightTerms } from "@/lib/search";
+import type { AccountDTO, AccountStatus, FolderDTO, MailboxCounts, MessageAction, MessageDetail, MessageSummary, OutboxItemDTO, ThreadMessage } from "@/lib/types";
+import { whenLabel } from "@/lib/when";
 import AccountManager from "./AccountManager";
 import Composer from "./Composer";
 import { folderLabel } from "./folderIcon";
 import MessageList, { type ListFilter } from "./MessageList";
 import MessageView, { type ComposeMode } from "./MessageView";
+import OutboxList from "./OutboxList";
 import Sidebar from "./Sidebar";
 import SyncBadge from "./SyncBadge";
 import { Toasts, type ToastItem } from "./ui";
@@ -31,7 +34,11 @@ type ServerEvent =
   | { type: "messages:changed"; accountId: number; folderId?: number }
   | { type: "folders:changed"; accountId: number }
   | { type: "notify:test"; id: string; highlight: boolean }
-  | { type: "app:changed"; appName: string };
+  | { type: "app:changed"; appName: string }
+  | { type: "outbox:changed" }
+  | { type: "outbox:sent"; id: number; kind: "undo" | "scheduled"; accountId: number; subject: string }
+  | { type: "outbox:failed"; id: number; kind: "undo" | "scheduled"; accountId: number; subject: string; error: string }
+  | { type: "snooze:woke"; items: { id: number; accountId: number; subject: string; fromName: string; fromAddr: string }[] };
 
 const PAGE = 60;
 
@@ -81,13 +88,32 @@ export default function MailApp({ authEnabled = false, initialAppName }: { authE
   const [syncing, setSyncing] = useState(false);
 
   const accountMap = useMemo(() => new Map(accounts.map((a) => [a.id, a])), [accounts]);
+  /** 받은편지함 폴더 id (스누즈는 받은편지함 메일만) */
+  const inboxFolderIds = useMemo(() => new Set(folders.filter((f) => f.specialUse === "\\Inbox").map((f) => f.id)), [folders]);
+
+  // 사이드바 '스누즈됨'·'예약 발송' 개수와 예약 발송 목록
+  const [counts, setCounts] = useState<MailboxCounts>({ snoozed: 0, scheduled: 0, failed: 0 });
+  const [outbox, setOutbox] = useState<OutboxItemDTO[]>([]);
+  const [outboxLoading, setOutboxLoading] = useState(false);
+  // 이 화면에서 '이 보낸 사람 항상 허용'을 누른 주소 (메일을 다시 받지 않아도 바로 반영)
+  const [trustedNow, setTrustedNow] = useState<Set<string>>(() => new Set());
+  // 보내기 취소 대기 중인 메일 → 그 토스트 id
+  const sendingToasts = useRef(new Map<number, number>());
+  /** 대기열 id → '보내지 못했습니다' 알림 id (다시 열거나 다시 보내면 닫음) */
+  const failToasts = useRef(new Map<number, number>());
+  const draftRef = useRef(draft);
+  draftRef.current = draft;
 
   // ───────── 토스트 ─────────
   const toastSeq = useRef(1);
   const toast = useCallback((text: string, tone: ToastItem["tone"] = "default", extra?: Partial<ToastItem>) => {
     const id = toastSeq.current++;
     setToasts((t) => [...t.slice(-3), { id, text, tone, ...extra }]);
-    setTimeout(() => setToasts((t) => t.filter((x) => x.id !== id)), tone === "error" ? 7000 : tone === "highlight" ? 12000 : extra?.action ? 8000 : 4500);
+    setTimeout(
+      () => setToasts((t) => t.filter((x) => x.id !== id)),
+      extra?.duration ?? (tone === "error" ? 7000 : tone === "highlight" ? 12000 : extra?.action ? 8000 : 4500),
+    );
+    return id;
   }, []);
 
   // ───────── 데이터 로딩 ─────────
@@ -102,6 +128,28 @@ export default function MailApp({ authEnabled = false, initialAppName }: { authE
       return [];
     }
   }, [toast]);
+
+  const loadCounts = useCallback(async () => {
+    try {
+      setCounts(await api.mailboxCounts());
+    } catch {
+      /* 다음 이벤트에 다시 */
+    }
+  }, []);
+
+  const loadOutbox = useCallback(
+    async (quiet = false) => {
+      if (!quiet) setOutboxLoading(true);
+      try {
+        setOutbox(await api.outbox());
+      } catch (e) {
+        if (!quiet) toast((e as Error).message, "error");
+      } finally {
+        setOutboxLoading(false);
+      }
+    },
+    [toast],
+  );
 
   const listParams = useCallback(
     (extra?: Record<string, string | number | undefined>) => ({
@@ -118,6 +166,12 @@ export default function MailApp({ authEnabled = false, initialAppName }: { authE
   const listReq = useRef(0);
   const loadList = useCallback(async () => {
     const reqId = ++listReq.current;
+    if (scope === "outbox") {
+      setItems([]);
+      setHasMore(false);
+      setListLoading(false);
+      return;
+    }
     setListLoading(true);
     try {
       const res = await api.messages(listParams({ limit: PAGE }));
@@ -129,12 +183,13 @@ export default function MailApp({ authEnabled = false, initialAppName }: { authE
     } finally {
       if (reqId === listReq.current) setListLoading(false);
     }
-  }, [listParams, toast]);
+  }, [listParams, toast, scope]);
 
   /** 실시간 이벤트 후 현재 보이는 범위를 조용히 새로고침 (스크롤 유지) */
   const itemsLen = useRef(0);
   itemsLen.current = items.length;
   const refreshList = useCallback(async () => {
+    if (scope === "outbox") return;
     const reqId = ++listReq.current;
     try {
       const res = await api.messages(listParams({ limit: Math.min(200, Math.max(PAGE, itemsLen.current)) }));
@@ -144,7 +199,7 @@ export default function MailApp({ authEnabled = false, initialAppName }: { authE
     } catch {
       /* 다음 이벤트에 재시도 */
     }
-  }, [listParams]);
+  }, [listParams, scope]);
 
   const loadMore = useCallback(async () => {
     const last = items[items.length - 1];
@@ -152,7 +207,7 @@ export default function MailApp({ authEnabled = false, initialAppName }: { authE
     const reqId = ++listReq.current;
     setListLoading(true);
     try {
-      const res = await api.messages(listParams({ limit: PAGE, beforeDate: last.date, beforeUid: last.uid, beforeId: last.id }));
+      const res = await api.messages(listParams({ limit: PAGE, beforeDate: last.sortKey ?? last.date, beforeUid: last.uid, beforeId: last.id }));
       if (reqId !== listReq.current) return;
       setItems((cur) => [...cur, ...res.items.filter((m) => !cur.some((c) => c.id === m.id))]);
       setHasMore(res.hasMore);
@@ -171,9 +226,14 @@ export default function MailApp({ authEnabled = false, initialAppName }: { authE
       if (!a.length) setManager({ open: true, mode: "new" });
     })();
     api.status().then(setStatuses).catch(() => {});
+    void loadCounts();
     setBlockRemote(localStorage.getItem("mail.blockRemoteImages") === "1");
     setThreadMode(localStorage.getItem("mail.threads") !== "0");
-  }, [loadAccounts]);
+  }, [loadAccounts, loadCounts]);
+
+  useEffect(() => {
+    if (scope === "outbox") void loadOutbox();
+  }, [scope, loadOutbox]);
 
   // 폴더를 열면 서버와 즉시 동기화 (INBOX 외 폴더는 주기 동기화이므로)
   useEffect(() => {
@@ -182,11 +242,106 @@ export default function MailApp({ authEnabled = false, initialAppName }: { authE
     api.syncFolder(id).catch(() => {});
   }, [scope]);
 
+  // ───────── 발송 대기열 (보내기 취소·예약 발송) ─────────
+  const dismissToast = useCallback((id: number | undefined) => {
+    if (id != null) setToasts((t) => t.filter((x) => x.id !== id));
+  }, []);
+  const dismissFail = useCallback(
+    (outboxId: number) => {
+      dismissToast(failToasts.current.get(outboxId));
+      failToasts.current.delete(outboxId);
+    },
+    [dismissToast],
+  );
+
+  /**
+   * 대기열의 메일을 작성창으로 되돌림 (보내기 취소·예약 고치기·실패한 메일 다시 열기).
+   * 서버에서 먼저 취소(보내는 중이면 거절)한 뒤 내용과 첨부를 받아 오고, 대기열 항목은 지운다.
+   */
+  const restoreQueued = useCallback(
+    async (id: number, reason: "cancel" | "edit" | "failed") => {
+      try {
+        const r = await api.restoreOutbox(id);
+        dismissFail(id);
+        dismissToast(sendingToasts.current.get(id));
+        sendingToasts.current.delete(id);
+        const files = await Promise.all(
+          r.attachments.map(async (a) => {
+            const res = await fetch(outboxAttachmentUrl(id, a.id));
+            if (!res.ok) throw new Error(`첨부 '${a.filename}'을(를) 다시 불러오지 못했습니다.`);
+            return new File([await res.blob()], a.filename, { type: a.contentType });
+          }),
+        );
+        if (draftRef.current) {
+          // 작성 중인 메일을 덮어쓰지 않도록 되돌린 메일은 임시보관함에 저장
+          const fd = new FormData();
+          fd.set("accountId", String(r.accountId));
+          fd.set("to", r.to);
+          fd.set("cc", r.cc);
+          fd.set("bcc", r.bcc);
+          fd.set("subject", r.subject);
+          fd.set("html", r.html || wrapBody(""));
+          fd.set("text", new DOMParser().parseFromString(r.html || "", "text/html").body.textContent ?? "");
+          if (r.inReplyTo) fd.set("inReplyTo", r.inReplyTo);
+          if (r.references) fd.set("references", r.references);
+          if (r.draftId) fd.set("draftId", String(r.draftId));
+          files.forEach((f) => fd.append("files", f));
+          await api.saveDraft(fd);
+          toast(reason === "cancel" ? "보내기를 취소하고 임시보관함에 저장했습니다." : "임시보관함에 저장했습니다.", "default", {
+            sub: "작성 중인 메일이 있어 작성창은 열지 않았습니다.",
+          });
+        } else {
+          setDraft(draftFromOutbox(r, files));
+          toast(reason === "cancel" ? "보내기를 취소했습니다." : reason === "edit" ? "예약을 취소하고 작성창으로 옮겼습니다." : "보내지 못한 메일을 다시 열었습니다.", "default", {
+            sub: reason === "cancel" ? "작성하던 내용 그대로 다시 열었습니다." : "고친 뒤 다시 보내거나 예약할 수 있습니다.",
+          });
+        }
+        await api.deleteOutbox(id).catch(() => {});
+      } catch (e) {
+        toast((e as Error).message, "error");
+      } finally {
+        void loadCounts();
+        if (scope === "outbox") void loadOutbox(true);
+      }
+    },
+    [toast, dismissToast, dismissFail, loadCounts, loadOutbox, scope],
+  );
+
+  /** 작성창에서 보냄: 바로 보냈거나, 보내기 취소 대기·예약으로 대기열에 들어감 */
+  const handleSent = useCallback(
+    (queued?: SendResult["queued"]) => {
+      setDraft(null);
+      if (!queued) {
+        toast("메일을 보냈습니다.");
+        return;
+      }
+      void loadCounts();
+      if (queued.kind === "undo") {
+        const ms = Math.max(1000, queued.sendAt - Date.now());
+        const tid = toast("메일 발송 중", "default", {
+          sub: `${Math.round(ms / 1000)}초 뒤에 보냅니다.`,
+          action: { label: "취소", onClick: () => void restoreQueued(queued.id, "cancel") },
+          duration: ms + 800,
+          progress: true,
+        });
+        sendingToasts.current.set(queued.id, tid);
+      } else {
+        const tid = toast("보낼 시각을 예약했습니다.", "default", {
+          sub: `${whenLabel(queued.sendAt)}에 보냅니다.`,
+          action: { label: "취소", onClick: () => void restoreQueued(queued.id, "edit") },
+          duration: 9000,
+        });
+        sendingToasts.current.set(queued.id, tid);
+      }
+    },
+    [toast, loadCounts, restoreQueued],
+  );
+
   // ───────── 실시간 이벤트 (SSE) ─────────
   const refreshTimer = useRef<ReturnType<typeof setTimeout>>(undefined);
   const foldersTimer = useRef<ReturnType<typeof setTimeout>>(undefined);
-  const handlers = useRef({ refreshList, loadAccounts, toast, accountMap });
-  handlers.current = { refreshList, loadAccounts, toast, accountMap };
+  const handlers = useRef({ refreshList, loadAccounts, toast, accountMap, loadCounts, loadOutbox, restoreQueued, dismissToast, scope });
+  handlers.current = { refreshList, loadAccounts, toast, accountMap, loadCounts, loadOutbox, restoreQueued, dismissToast, scope };
 
   useEffect(() => {
     let es: EventSource | null = null;
@@ -197,7 +352,10 @@ export default function MailApp({ authEnabled = false, initialAppName }: { authE
     };
     const scheduleFolders = () => {
       clearTimeout(foldersTimer.current);
-      foldersTimer.current = setTimeout(() => void handlers.current.loadAccounts(), 400);
+      foldersTimer.current = setTimeout(() => {
+        void handlers.current.loadAccounts();
+        void handlers.current.loadCounts();
+      }, 400);
     };
     const connect = () => {
       es = new EventSource("/api/events");
@@ -264,6 +422,55 @@ export default function MailApp({ authEnabled = false, initialAppName }: { authE
             const title = ev.highlight ? "중요 · 알림 테스트" : "알림 테스트";
             handlers.current.toast(title, ev.highlight ? "highlight" : "default", { sub: "새 메일이 오면 이렇게 알려 드립니다." });
             showDesktopNotification(title, { body: "새 메일이 오면 이렇게 알려 드립니다.", tag: `test-${ev.id}`, highlight: ev.highlight });
+            break;
+          }
+          case "outbox:changed":
+            void handlers.current.loadCounts();
+            if (handlers.current.scope === "outbox") void handlers.current.loadOutbox(true);
+            break;
+          case "outbox:sent": {
+            const tid = sendingToasts.current.get(ev.id);
+            sendingToasts.current.delete(ev.id);
+            handlers.current.dismissToast(failToasts.current.get(ev.id));
+            failToasts.current.delete(ev.id);
+            if (ev.kind === "scheduled") handlers.current.dismissToast(tid);
+            if (ev.kind === "undo") {
+              // 보내기 취소 대기는 보낸 창(탭)에서만 알림
+              if (tid != null) {
+                handlers.current.dismissToast(tid);
+                handlers.current.toast("메일을 보냈습니다.");
+              }
+            } else handlers.current.toast("예약한 메일을 보냈습니다.", "default", { sub: ev.subject || "(제목 없음)" });
+            break;
+          }
+          case "outbox:failed": {
+            handlers.current.dismissToast(sendingToasts.current.get(ev.id));
+            sendingToasts.current.delete(ev.id);
+            handlers.current.dismissToast(failToasts.current.get(ev.id));
+            const failTid = handlers.current.toast("메일을 보내지 못했습니다.", "error", {
+              sub: `${ev.subject || "(제목 없음)"} · ${ev.error}`,
+              action: { label: "다시 열기", onClick: () => void handlers.current.restoreQueued(ev.id, "failed") },
+              duration: 20000,
+            });
+            failToasts.current.set(ev.id, failTid);
+            break;
+          }
+          case "snooze:woke": {
+            scheduleRefresh();
+            scheduleFolders();
+            const first = ev.items[0];
+            if (!first) break;
+            const from = first.fromName || first.fromAddr;
+            const title = ev.items.length > 1 ? `다시 알림 · 메일 ${ev.items.length}통` : `다시 알림 · ${from}`;
+            const body = ev.items.length > 1 ? `${from}: ${first.subject || "(제목 없음)"} 외` : first.subject || "(제목 없음)";
+            const open = () => {
+              setDrawer(false);
+              setScope("unified:inbox");
+              setSelectedId(first.id);
+            };
+            handlers.current.toast(title, "highlight", { sub: body, action: { label: "열기", onClick: open } });
+            // 직접 정한 알림이므로 창이 보이는 중에도 데스크톱 알림
+            showDesktopNotification(title, { body, tag: `snooze-${first.id}`, onClick: open });
             break;
           }
           case "accounts:changed":
@@ -426,6 +633,104 @@ export default function MailApp({ authEnabled = false, initialAppName }: { authE
     [items, selectedId, toast, refreshList, doUndo, threadMode],
   );
 
+  /** 목록에서 메일을 빼고 선택을 다음 메일로 옮김 (스누즈·스누즈 해제) */
+  const dropFromList = useCallback(
+    (ids: number[]) => {
+      setChecked((cur) => {
+        if (!cur.size) return cur;
+        const next = new Set(cur);
+        ids.forEach((id) => next.delete(id));
+        return next;
+      });
+      const idx = items.findIndex((m) => ids.includes(m.id));
+      const remaining = items.filter((m) => !ids.includes(m.id));
+      setItems(remaining);
+      if (selectedId != null && ids.includes(selectedId)) {
+        const next = remaining[Math.min(Math.max(idx, 0), remaining.length - 1)];
+        setSelectedId(next?.id ?? null);
+      }
+    },
+    [items, selectedId],
+  );
+
+  /** 스누즈: 받은편지함에서 숨겼다가 정한 시각에 맨 위로 돌려놓음 */
+  const runSnooze = useCallback(
+    async (ids: number[], until: number) => {
+      const targets = ids.filter((id) => {
+        const m = items.find((x) => x.id === id) ?? (shownDetail?.id === id ? shownDetail : undefined);
+        return m ? inboxFolderIds.has(m.folderId) : false;
+      });
+      if (!targets.length) {
+        toast("받은편지함의 메일만 스누즈할 수 있습니다.", "error");
+        return;
+      }
+      const hides = scope === "unified:inbox" || scope === "unified:unread" || scope === "unified:snoozed" || scope.startsWith("account:") || (scope.startsWith("folder:") && inboxFolderIds.has(Number(scope.split(":")[1])));
+      if (hides) dropFromList(targets);
+      try {
+        const r = await api.snooze(targets, until, threadMode);
+        setDetail((d) => (d && targets.includes(d.id) ? { ...d, snoozeUntil: until, snoozeWokeAt: null } : d));
+        const what = threadMode ? (targets.length > 1 ? `대화 ${targets.length}개를` : "대화를") : r.count > 1 ? `메일 ${r.count}통을` : "메일을";
+        toast(`${what} ${whenLabel(until)}까지 스누즈했습니다.`, "default", {
+          sub: "그때 받은편지함 맨 위로 돌아옵니다.",
+          action: {
+            label: "실행 취소",
+            onClick: () =>
+              void api
+                .unsnooze(targets, threadMode)
+                .then(() => {
+                  toast("스누즈를 취소했습니다.");
+                  void refreshList();
+                  void loadCounts();
+                })
+                .catch((e) => toast((e as Error).message, "error")),
+          },
+        });
+        void loadCounts();
+        if (scope === "unified:snoozed") void refreshList();
+      } catch (e) {
+        toast((e as Error).message, "error");
+        void refreshList();
+      }
+    },
+    [items, shownDetail, inboxFolderIds, scope, dropFromList, threadMode, toast, refreshList, loadCounts],
+  );
+
+  /** 스누즈 해제: 받은 시각 자리로 받은편지함에 바로 돌아감 */
+  const runUnsnooze = useCallback(
+    async (ids: number[]) => {
+      if (!ids.length) return;
+      if (scope === "unified:snoozed") dropFromList(ids);
+      try {
+        await api.unsnooze(ids, threadMode);
+        setDetail((d) => (d && ids.includes(d.id) ? { ...d, snoozeUntil: null } : d));
+        toast(ids.length > 1 ? `${ids.length}개의 스누즈를 해제했습니다.` : "스누즈를 해제했습니다.", "default", { sub: "받은편지함에 다시 표시합니다." });
+        void loadCounts();
+        void refreshList();
+      } catch (e) {
+        toast((e as Error).message, "error");
+        void refreshList();
+      }
+    },
+    [scope, dropFromList, threadMode, toast, loadCounts, refreshList],
+  );
+
+  /** 원격 이미지: 이 보낸 사람 항상 허용 */
+  const trustSender = useCallback(
+    async (email: string) => {
+      try {
+        const r = await api.trustSender(email);
+        setTrustedNow((cur) => new Set(cur).add(r.email));
+        toast(`${r.email}의 이미지를 항상 표시합니다.`, "default", { sub: "설정 → 필터·알림 규칙에서 해제할 수 있습니다." });
+      } catch (e) {
+        toast((e as Error).message, "error");
+      }
+    },
+    [toast],
+  );
+
+  // 검색어가 있을 때 본문에서 강조할 단어
+  const highlight = useMemo(() => (debouncedQuery.trim() ? highlightTerms(debouncedQuery) : []), [debouncedQuery]);
+
   const openCompose = useCallback(
     (mode?: ComposeMode) => {
       if (!accounts.length) {
@@ -544,10 +849,11 @@ export default function MailApp({ authEnabled = false, initialAppName }: { authE
   const { title, subtitle } = useMemo(() => {
     const [kind, val] = scope.split(":");
     if (kind === "unified") {
-      const t = val === "inbox" ? "통합 받은편지함" : val === "unread" ? "읽지 않음" : "별표";
-      const sub = accountFilter ? accountMap.get(accountFilter)?.name : `계정 ${accounts.length}개`;
+      const t = val === "inbox" ? "통합 받은편지함" : val === "unread" ? "읽지 않음" : val === "snoozed" ? "스누즈됨" : "별표";
+      const sub = val === "snoozed" ? "정한 시각에 받은편지함 맨 위로 돌아옵니다" : accountFilter ? accountMap.get(accountFilter)?.name : `계정 ${accounts.length}개`;
       return { title: t, subtitle: sub };
     }
+    if (kind === "outbox") return { title: "예약 발송", subtitle: "보낼 시각을 정한 메일과 보내지 못한 메일" };
     if (kind === "account") {
       const a = accountMap.get(Number(val));
       return { title: a?.name ?? "받은편지함", subtitle: a ? `받은편지함 · ${a.email}` : undefined };
@@ -617,7 +923,7 @@ export default function MailApp({ authEnabled = false, initialAppName }: { authE
     if (r.added) {
       // 받은 메일을 목록 끝에 이어 붙임
       const last = items[items.length - 1];
-      const res = await api.messages(listParams({ limit: PAGE, beforeDate: last?.date, beforeUid: last?.uid, beforeId: last?.id }));
+      const res = await api.messages(listParams({ limit: PAGE, beforeDate: last ? last.sortKey ?? last.date : undefined, beforeUid: last?.uid, beforeId: last?.id }));
       setItems((cur) => [...cur, ...res.items.filter((m) => !cur.some((c) => c.id === m.id))]);
       setHasMore(res.hasMore);
     }
@@ -704,8 +1010,41 @@ export default function MailApp({ authEnabled = false, initialAppName }: { authE
         onAddAccount={() => setManager({ open: true, mode: "new" })}
         onLogout={authEnabled ? () => void logout() : undefined}
         appName={appName}
+        counts={counts}
       />
       </div>
+      {scope === "outbox" ? (
+        <OutboxList
+          onMenu={() => setDrawer(true)}
+          title={title}
+          subtitle={subtitle}
+          items={outbox}
+          accounts={accountMap}
+          loading={outboxLoading}
+          onEdit={(id) => void restoreQueued(id, "edit")}
+          onSendNow={async (id) => {
+            try {
+              await api.sendOutboxNow(id);
+              // 보내지면 이 알림을 '보냈습니다'로 바꿈
+              sendingToasts.current.set(id, toast("지금 보냅니다."));
+              void loadOutbox(true);
+            } catch (e) {
+              toast((e as Error).message, "error");
+            }
+          }}
+          onDelete={async (id) => {
+            try {
+              await api.deleteOutbox(id);
+              dismissFail(id);
+              toast("예약을 취소하고 메일을 지웠습니다.");
+              void loadOutbox(true);
+              void loadCounts();
+            } catch (e) {
+              toast((e as Error).message, "error");
+            }
+          }}
+        />
+      ) : (
       <MessageList
         onMenu={() => setDrawer(true)}
         title={title}
@@ -752,7 +1091,13 @@ export default function MailApp({ authEnabled = false, initialAppName }: { authE
         onCheckAll={(all) => setChecked(all ? new Set(items.map((m) => m.id)) : new Set())}
         onBulk={(action, target) => void runAction([...checked], action, target)}
         onFetchOlder={olderFolderIds.length ? fetchOlder : undefined}
+        inboxFolderIds={inboxFolderIds}
+        snoozedView={scope === "unified:snoozed"}
+        onSnooze={(until) => void runSnooze([...checked], until)}
+        onUnsnooze={() => void runUnsnooze([...checked])}
+        highlight={highlight}
       />
+      )}
       <MessageView
         message={shownDetail}
         loading={detailLoading}
@@ -765,6 +1110,13 @@ export default function MailApp({ authEnabled = false, initialAppName }: { authE
         onComposeFor={composeFor}
         onBack={() => setSelectedId(null)}
         onAction={(action, target) => shownDetail && void runAction([shownDetail.id], action, target)}
+        canSnooze={!!shownDetail && inboxFolderIds.has(shownDetail.folderId)}
+        onSnooze={(until) => shownDetail && void runSnooze([shownDetail.id], until)}
+        onUnsnooze={() => shownDetail && void runUnsnooze([shownDetail.id])}
+        highlight={highlight}
+        trustedNow={trustedNow}
+        onTrustSender={(email) => void trustSender(email)}
+        emptyText={scope === "outbox" ? "예약한 메일은 목록에서 고치거나 바로 보낼 수 있습니다." : undefined}
       />
 
       {draft && (
@@ -773,10 +1125,7 @@ export default function MailApp({ authEnabled = false, initialAppName }: { authE
           draft={draft}
           accounts={accounts}
           onClose={() => setDraft(null)}
-          onSent={() => {
-            setDraft(null);
-            toast("메일을 보냈습니다.");
-          }}
+          onSent={handleSent}
           onError={(msg) => toast(msg, "error")}
           onDraftSaved={(msg) => toast(msg)}
         />

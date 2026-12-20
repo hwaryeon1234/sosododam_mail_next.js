@@ -188,6 +188,48 @@ function NotifyTest({ ctx, perm, onPerm }: { ctx: SettingsCtx; perm: string; onP
   );
 }
 
+/** 원격 이미지를 항상 표시하는 보낸 사람 (메일 본문의 '이 보낸 사람 항상 허용'으로 추가) */
+function TrustedSenders({ ctx }: { ctx: SettingsCtx }) {
+  const [list, setList] = useState<{ email: string; createdAt: number }[] | null>(null);
+  const load = useCallback(async () => {
+    try {
+      setList(await api.trustedSenders());
+    } catch (e) {
+      ctx.toast((e as Error).message, "error");
+    }
+  }, [ctx]);
+  useEffect(() => {
+    void load();
+  }, [load]);
+  const remove = async (email: string) => {
+    try {
+      await api.untrustSender(email);
+      setList((l) => l?.filter((x) => x.email !== email) ?? null);
+      ctx.toast(`${email}의 이미지를 다시 차단합니다.`);
+    } catch (e) {
+      ctx.toast((e as Error).message, "error");
+    }
+  };
+  return (
+    <section className="mb-8 rounded-[16px] border border-line bg-paper px-4 py-3.5">
+      <div className="text-[13.5px] font-semibold text-strong">이미지를 항상 표시하는 보낸 사람</div>
+      <div className="mt-0.5 text-[12.5px] text-mute">원격 이미지 차단이 켜져 있어도 이 주소에서 온 메일은 이미지를 바로 보여 줍니다. 메일 본문 위의 &lsquo;이 보낸 사람 항상 허용&rsquo;으로 추가합니다.</div>
+      {list && list.length > 0 ? (
+        <ul className="mt-3 divide-y divide-line rounded-[12px] border border-line">
+          {list.map((t) => (
+            <li key={t.email} className="flex items-center gap-2 py-1 pr-1 pl-3.5">
+              <span className="min-w-0 flex-1 truncate text-[13.5px]">{t.email}</span>
+              <IconButton icon={Trash2} label={`${t.email} 허용 해제`} size={16} onClick={() => void remove(t.email)} />
+            </li>
+          ))}
+        </ul>
+      ) : (
+        <div className="mt-3 rounded-[12px] bg-sand px-3.5 py-3 text-[12.5px] text-mute">{list ? "아직 없습니다." : "불러오는 중…"}</div>
+      )}
+    </section>
+  );
+}
+
 /** 기본 알림·개인정보 설정 (브라우저에 저장) */
 function GeneralPrefs({ ctx }: { ctx: SettingsCtx }) {
   const [perm, setPerm] = useState<string>("default");
@@ -479,6 +521,7 @@ export default function RulesTab({ ctx }: { ctx: SettingsCtx }) {
   return (
     <div>
       <GeneralPrefs ctx={ctx} />
+      <TrustedSenders ctx={ctx} />
 
       <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
         <div>
