@@ -21,7 +21,7 @@ function b64url(buf: ArrayBuffer | Uint8Array): string {
 let keyCache: { src: string; key: CryptoKey } | null = null;
 
 async function hmacKey(): Promise<CryptoKey> {
-  const src = `sosododam-session:${process.env.APP_PASSWORD ?? ""}:${process.env.SESSION_SECRET ?? ""}`;
+  const src = `sosododam-session:${process.env.APP_USERNAME ?? ""}:${process.env.APP_PASSWORD ?? ""}:${process.env.SESSION_SECRET ?? ""}`;
   if (keyCache?.src === src) return keyCache.key;
   const raw = await crypto.subtle.digest("SHA-256", enc.encode(src));
   const key = await crypto.subtle.importKey("raw", raw, { name: "HMAC", hash: "SHA-256" }, false, ["sign", "verify"]);
@@ -29,27 +29,55 @@ async function hmacKey(): Promise<CryptoKey> {
   return key;
 }
 
-export async function createSessionToken(): Promise<string> {
-  const exp = Date.now() + SESSION_MAX_AGE * 1000;
-  const nonce = b64url(crypto.getRandomValues(new Uint8Array(12)));
-  const payload = `${exp}.${nonce}`;
-  const sig = await crypto.subtle.sign("HMAC", await hmacKey(), enc.encode(payload));
-  return `${payload}.${b64url(sig)}`;
+async function sign(payload: string): Promise<string> {
+  return b64url(await crypto.subtle.sign("HMAC", await hmacKey(), enc.encode(payload)));
 }
 
-export async function verifySessionToken(token: string | undefined): Promise<boolean> {
-  if (!token) return false;
-  const parts = token.split(".");
-  if (parts.length !== 3) return false;
-  const [exp, nonce, sig] = parts;
-  if (!(Number(exp) > Date.now())) return false;
-  const expected = b64url(await crypto.subtle.sign("HMAC", await hmacKey(), enc.encode(`${exp}.${nonce}`)));
-  // 길이가 같을 때 상수 시간 비교
-  if (expected.length !== sig.length) return false;
+function safeEqual(a: string, b: string): boolean {
+  if (a.length !== b.length) return false;
   let diff = 0;
-  for (let i = 0; i < sig.length; i++) diff |= expected.charCodeAt(i) ^ sig.charCodeAt(i);
+  for (let i = 0; i < a.length; i++) diff |= a.charCodeAt(i) ^ b.charCodeAt(i);
   return diff === 0;
 }
+
+export function randomId(bytes = 18): string {
+  return b64url(crypto.getRandomValues(new Uint8Array(bytes)));
+}
+
+/**
+ * 서명 토큰: "<용도>.<값>.<만료ms>.<서명>" — 용도가 다르면 서로 바꿔 쓸 수 없음.
+ *  - s: 로그인 세션 (값 = 세션 id, DB sessions 테이블과 대조해 기기별 로그아웃 가능)
+ *  - d: 로그인에 성공한 기기 표시 (잠금 계산을 공격자와 분리)
+ *  - c: 2단계 인증 대기 (비밀번호 확인 후 5분)
+ */
+export async function signToken(purpose: "s" | "d" | "c", value: string, ttlMs: number): Promise<string> {
+  const exp = Date.now() + ttlMs;
+  const payload = `${purpose}.${value}.${exp}`;
+  return `${payload}.${await sign(payload)}`;
+}
+
+export async function verifyToken(purpose: "s" | "d" | "c", token: string | undefined | null): Promise<{ value: string; exp: number } | null> {
+  if (!token) return null;
+  const parts = token.split(".");
+  if (parts.length !== 4 || parts[0] !== purpose) return null;
+  const [, value, expStr, sig] = parts;
+  const exp = Number(expStr);
+  if (!value || !(exp > Date.now())) return null;
+  return safeEqual(await sign(`${purpose}.${value}.${expStr}`), sig) ? { value, exp } : null;
+}
+
+export async function createSessionToken(sessionId: string): Promise<string> {
+  return signToken("s", sessionId, SESSION_MAX_AGE * 1000);
+}
+
+/** 서명·만료만 확인 (proxy용). 기기별 로그아웃 여부는 서버 쪽 requireSession에서 DB로 확인 */
+export async function verifySessionToken(token: string | undefined): Promise<{ sessionId: string; exp: number } | null> {
+  const r = await verifyToken("s", token);
+  return r ? { sessionId: r.value, exp: r.exp } : null;
+}
+
+export const DEVICE_COOKIE = "sdm_device";
+export const DEVICE_MAX_AGE = 60 * 60 * 24 * 365;
 
 /** HTTPS이거나 localhost면 Secure 쿠키 (일반 HTTP LAN 접속에서는 브라우저가 Secure 쿠키를 거부하므로 제외) */
 export function cookieSecure(req: Request): boolean {

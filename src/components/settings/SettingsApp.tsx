@@ -1,6 +1,6 @@
 "use client";
 
-import { Activity, ArrowLeft, BookUser, Database, ListFilter, SlidersHorizontal, Users, type LucideIcon } from "lucide-react";
+import { Activity, ArrowLeft, BookUser, Database, ListFilter, ShieldCheck, SlidersHorizontal, Users, type LucideIcon } from "lucide-react";
 import { useRouter } from "next/navigation";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { ConfirmDialog, ICON_STROKE, Toasts, cx, type ToastItem } from "../ui";
@@ -8,13 +8,15 @@ import AccountsTab from "./AccountsTab";
 import ContactsTab from "./ContactsTab";
 import DataTab from "./DataTab";
 import GeneralTab from "./GeneralTab";
+import SecurityTab from "./SecurityTab";
 import RulesTab from "./RulesTab";
 import SyncTab from "./SyncTab";
 
-type TabKey = "general" | "accounts" | "contacts" | "rules" | "sync" | "data";
+type TabKey = "general" | "security" | "accounts" | "contacts" | "rules" | "sync" | "data";
 
 const TABS: { key: TabKey; label: string; desc: string; icon: LucideIcon }[] = [
   { key: "general", label: "일반", desc: "앱 이름 등 기본 설정을 바꿉니다.", icon: SlidersHorizontal },
+  { key: "security", label: "보안", desc: "로그인 아이디, 2단계 인증, 로그인된 기기와 로그인 기록을 관리합니다.", icon: ShieldCheck },
   { key: "accounts", label: "계정 관리", desc: "계정 순서, 보내는 사람 이름·회신 주소, 서명, 동기화 개수를 관리합니다.", icon: Users },
   { key: "contacts", label: "주소록", desc: "주고받은 메일에서 모은 연락처와 직접 추가한 연락처, 차단한 발신자를 관리합니다.", icon: BookUser },
   { key: "rules", label: "필터·알림 규칙", desc: "보낸 사람이나 제목 조건에 따라 새 메일을 자동으로 정리하고 알림 방식을 정합니다.", icon: ListFilter },
@@ -28,7 +30,7 @@ export interface SettingsCtx {
   setDirty: (dirty: boolean) => void;
 }
 
-export default function SettingsApp() {
+export default function SettingsApp({ authEnabled = false }: { authEnabled?: boolean }) {
   const router = useRouter();
   const [tab, setTab] = useState<TabKey>("general");
   const [toasts, setToasts] = useState<ToastItem[]>([]);
@@ -151,6 +153,7 @@ export default function SettingsApp() {
             <p className="mt-1.5 text-[13.5px] text-ink-2">{current.desc}</p>
           </header>
           {tab === "general" && <GeneralTab ctx={ctx} />}
+          {tab === "security" && <SecurityTab ctx={ctx} authEnabled={authEnabled} />}
           {tab === "accounts" && <AccountsTab ctx={ctx} />}
           {tab === "contacts" && <ContactsTab ctx={ctx} />}
           {tab === "rules" && <RulesTab ctx={ctx} />}
