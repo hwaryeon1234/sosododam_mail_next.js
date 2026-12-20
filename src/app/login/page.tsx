@@ -1,0 +1,14 @@
+import { cookies } from "next/headers";
+import { redirect } from "next/navigation";
+import { SESSION_COOKIE, authEnabled, safeNext, verifySessionToken } from "@/lib/session";
+import LoginForm from "./LoginForm";
+
+export const dynamic = "force-dynamic";
+export const metadata = { title: "로그인 · 소소도담 메일" };
+
+export default async function LoginPage({ searchParams }: { searchParams: Promise<{ next?: string }> }) {
+  const next = safeNext((await searchParams).next);
+  // 인증을 쓰지 않거나 이미 로그인한 경우 바로 앱으로
+  if (!authEnabled() || (await verifySessionToken((await cookies()).get(SESSION_COOKIE)?.value))) redirect(next);
+  return <LoginForm next={next} />;
+}

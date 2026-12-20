@@ -29,7 +29,7 @@ const SPECIAL_NAMES: Record<string, string> = {
   "\\Sent": "보낸편지함",
   "\\Drafts": "임시보관함",
   "\\Trash": "휴지통",
-  "\\Junk": "스팸",
+  "\\Junk": "스팸편지함",
   "\\Archive": "보관함",
   "\\Flagged": "중요",
   "\\All": "전체 메일",

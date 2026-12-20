@@ -4,7 +4,12 @@ import {
   Archive,
   ChevronDown,
   Download,
+  ExternalLink,
+  Eye,
   FileText,
+  PenLine,
+  ShieldAlert,
+  X,
   Forward,
   FolderInput,
   Image as ImageIcon,
@@ -17,15 +22,15 @@ import {
   Star,
   Trash2,
 } from "lucide-react";
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { attachmentUrl } from "@/lib/api";
 import { addressList, displayName, escapeHtml, fileSize, formatAddress, initials, longDate } from "@/lib/format";
-import type { AccountDTO, FolderDTO, MessageDetail } from "@/lib/types";
+import type { AccountDTO, AttachmentDTO, FolderDTO, MessageDetail } from "@/lib/types";
 import { folderIcon, folderLabel } from "./folderIcon";
 import HtmlFrame from "./HtmlFrame";
 import { Avatar, ColorDot, ICON_STROKE, IconButton, cx } from "./ui";
 
-export type ComposeMode = "reply" | "replyAll" | "forward";
+export type ComposeMode = "reply" | "replyAll" | "forward" | "draft";
 
 function linkify(text: string): string {
   return escapeHtml(text).replace(
@@ -51,13 +56,18 @@ export default function MessageView({
   folders: FolderDTO[];
   blockRemote: boolean;
   onCompose: (mode: ComposeMode) => void;
-  onAction: (action: "seen" | "unseen" | "flag" | "unflag" | "delete" | "archive" | "move", targetFolderId?: number) => void;
+  onAction: (action: "seen" | "unseen" | "flag" | "unflag" | "delete" | "archive" | "move" | "spam", targetFolderId?: number) => void;
 }) {
   const [moveOpen, setMoveOpen] = useState(false);
   const [showDetails, setShowDetails] = useState(false);
+  const [preview, setPreview] = useState<AttachmentDTO | null>(null);
 
   const files = useMemo(() => message?.attachments.filter((a) => !a.inline) ?? [], [message]);
   const accountFolders = folders.filter((f) => f.accountId === message?.accountId && f.selectable && f.id !== message?.folderId);
+  const currentFolder = folders.find((f) => f.id === message?.folderId);
+  const isDraft = currentFolder?.specialUse === "\\Drafts";
+  const isJunk = currentFolder?.specialUse === "\\Junk";
+  const hasJunk = folders.some((f) => f.accountId === message?.accountId && f.specialUse === "\\Junk");
   const hasArchive = folders.some((f) => f.accountId === message?.accountId && (f.specialUse === "\\Archive" || f.specialUse === "\\All"));
 
   if (!message) {
@@ -106,6 +116,7 @@ export default function MessageView({
         <span className="mx-2 h-5 w-px bg-line" />
         {hasArchive && <IconButton icon={Archive} label="보관 (E)" onClick={() => onAction("archive")} />}
         <IconButton icon={Trash2} label="삭제 (#)" onClick={() => onAction("delete")} />
+        {hasJunk && !isJunk && <IconButton icon={ShieldAlert} label="스팸으로 이동" onClick={() => onAction("spam")} />}
         <div className="relative">
           <IconButton icon={FolderInput} label="폴더 이동" active={moveOpen} onClick={() => setMoveOpen((v) => !v)} />
           {moveOpen && (
@@ -212,6 +223,19 @@ export default function MessageView({
             </div>
           </div>
 
+          {isDraft && (
+            <div className="mb-6 flex items-center gap-3 rounded-[14px] bg-sand px-4 py-3">
+              <PenLine size={17} strokeWidth={ICON_STROKE} className="shrink-0 text-ink-2" />
+              <span className="flex-1 text-[13.5px] text-ink-2">임시 저장된 메일입니다.</span>
+              <button
+                onClick={() => onCompose("draft")}
+                className="label inline-flex h-9 items-center gap-1.5 rounded-[10px] bg-accent px-3.5 text-[13px] font-semibold text-white hover:bg-black"
+              >
+                이어서 작성
+              </button>
+            </div>
+          )}
+
           {files.length > 0 && (
             <div className="mb-6">
               <div className="label mb-2 flex items-center gap-1.5 text-[12.5px] font-medium text-ink-2">
@@ -221,22 +245,47 @@ export default function MessageView({
               <div className="grid grid-cols-[repeat(auto-fill,minmax(220px,1fr))] gap-2">
                 {files.map((f) => {
                   const isImg = f.contentType.startsWith("image/");
+                  const canPreview = isPreviewable(f);
                   return (
-                    <a
+                    <div
                       key={f.id}
-                      href={attachmentUrl(message.id, f.id)}
-                      className="group flex items-center gap-3 rounded-[12px] border border-line bg-sand px-3 py-2.5 transition-colors hover:bg-sand-2"
-                      title={`${f.filename} 다운로드`}
+                      className="group flex items-center gap-2 rounded-[12px] border border-line bg-sand py-2 pr-1.5 pl-3 transition-colors hover:bg-sand-2"
                     >
-                      <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-[9px] bg-paper text-ink-2">
-                        {isImg ? <ImageIcon size={17} strokeWidth={ICON_STROKE} /> : <FileText size={17} strokeWidth={ICON_STROKE} />}
-                      </span>
-                      <span className="min-w-0 flex-1">
-                        <span className="block truncate text-[13px] font-medium">{f.filename}</span>
-                        <span className="block text-[12px] text-mute">{fileSize(f.size)}</span>
-                      </span>
-                      <Download size={16} strokeWidth={ICON_STROKE} className="shrink-0 text-mute group-hover:text-ink" />
-                    </a>
+                      <button
+                        onClick={() => (canPreview ? setPreview(f) : (window.location.href = attachmentUrl(message.id, f.id)))}
+                        className="flex min-w-0 flex-1 items-center gap-3 text-left"
+                        title={canPreview ? `${f.filename} 미리보기` : `${f.filename} 다운로드`}
+                      >
+                        <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-[9px] bg-paper text-ink-2">
+                          {isImg ? <ImageIcon size={17} strokeWidth={ICON_STROKE} /> : <FileText size={17} strokeWidth={ICON_STROKE} />}
+                        </span>
+                        <span className="min-w-0 flex-1">
+                          <span className="block truncate text-[13px] font-medium">{f.filename}</span>
+                          <span className="block text-[12px] text-mute">
+                            {fileSize(f.size)}
+                            {canPreview && " · 미리보기"}
+                          </span>
+                        </span>
+                      </button>
+                      {canPreview && (
+                        <button
+                          onClick={() => setPreview(f)}
+                          aria-label="미리보기"
+                          title="미리보기"
+                          className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-[8px] text-mute hover:bg-paper hover:text-ink"
+                        >
+                          <Eye size={16} strokeWidth={ICON_STROKE} />
+                        </button>
+                      )}
+                      <a
+                        href={attachmentUrl(message.id, f.id)}
+                        aria-label="다운로드"
+                        title="다운로드"
+                        className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-[8px] text-mute hover:bg-paper hover:text-ink"
+                      >
+                        <Download size={16} strokeWidth={ICON_STROKE} />
+                      </a>
+                    </div>
                   );
                 })}
               </div>
@@ -258,7 +307,62 @@ export default function MessageView({
           </div>
         </article>
       </div>
+      {preview && <AttachmentPreview messageId={message.id} att={preview} onClose={() => setPreview(null)} />}
     </section>
+  );
+}
+
+const PREVIEW_IMAGE = /^image\/(png|jpe?g|gif|webp|bmp|avif)$/i;
+
+function isPreviewable(a: AttachmentDTO) {
+  return PREVIEW_IMAGE.test(a.contentType) || /^application\/pdf$/i.test(a.contentType) || /\.pdf$/i.test(a.filename);
+}
+
+/** PDF·이미지 첨부 미리보기 모달 */
+function AttachmentPreview({ messageId, att, onClose }: { messageId: number; att: AttachmentDTO; onClose: () => void }) {
+  const url = attachmentUrl(messageId, att.id, true);
+  const isImg = PREVIEW_IMAGE.test(att.contentType);
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        e.stopPropagation();
+        onClose();
+      }
+    };
+    window.addEventListener("keydown", onKey, true);
+    return () => window.removeEventListener("keydown", onKey, true);
+  }, [onClose]);
+  return (
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-[rgba(35,33,30,0.45)] p-6" onMouseDown={onClose}>
+      <div
+        role="dialog"
+        aria-modal="true"
+        aria-label={`${att.filename} 미리보기`}
+        className="flex h-full max-h-[92vh] w-full max-w-[1100px] flex-col overflow-hidden rounded-[18px] bg-paper shadow-pop"
+        onMouseDown={(e) => e.stopPropagation()}
+      >
+        <div className="flex h-14 shrink-0 items-center gap-2 border-b border-line px-4">
+          <FileText size={17} strokeWidth={ICON_STROKE} className="shrink-0 text-ink-2" />
+          <span className="min-w-0 flex-1 truncate text-[14px] font-semibold">{att.filename}</span>
+          <span className="badge text-[12px] text-mute">{fileSize(att.size)}</span>
+          <a href={url} target="_blank" rel="noopener noreferrer" title="새 탭에서 열기" aria-label="새 탭에서 열기" className="inline-flex h-9 w-9 items-center justify-center rounded-[10px] text-ink-2 hover:bg-sand-2 hover:text-ink">
+            <ExternalLink size={17} strokeWidth={ICON_STROKE} />
+          </a>
+          <a href={attachmentUrl(messageId, att.id)} title="다운로드" aria-label="다운로드" className="inline-flex h-9 w-9 items-center justify-center rounded-[10px] text-ink-2 hover:bg-sand-2 hover:text-ink">
+            <Download size={17} strokeWidth={ICON_STROKE} />
+          </a>
+          <IconButton icon={X} label="닫기" onClick={onClose} />
+        </div>
+        <div className="flex min-h-0 flex-1 items-center justify-center overflow-auto bg-sand">
+          {isImg ? (
+            // eslint-disable-next-line @next/next/no-img-element
+            <img src={url} alt={att.filename} className="max-h-full max-w-full object-contain p-4" />
+          ) : (
+            <iframe src={url} title={att.filename} className="h-full w-full border-0 bg-white" />
+          )}
+        </div>
+      </div>
+    </div>
   );
 }
 

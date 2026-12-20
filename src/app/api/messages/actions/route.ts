@@ -4,7 +4,7 @@ import type { MessageAction } from "@/lib/types";
 
 export const dynamic = "force-dynamic";
 
-const ACTIONS: MessageAction[] = ["seen", "unseen", "flag", "unflag", "delete", "move", "archive"];
+const ACTIONS: MessageAction[] = ["seen", "unseen", "flag", "unflag", "delete", "move", "archive", "spam"];
 
 export const POST = handle(async (req: Request) => {
   const { ids, action, targetFolderId } = (await req.json()) as { ids: number[]; action: MessageAction; targetFolderId?: number };

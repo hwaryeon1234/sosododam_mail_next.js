@@ -58,14 +58,17 @@ export function upsertFolders(accountId: number, list: ListResponse[]) {
        total=CASE WHEN @has_status THEN excluded.total ELSE folders.total END,
        unread=CASE WHEN @has_status THEN excluded.unread ELSE folders.unread END`,
   );
+  // 서버가 \Inbox를 명시한 폴더가 있으면 그 폴더만 받은편지함으로, 없으면 "INBOX" 경로
+  const explicitInbox = list.find((f) => f.specialUse === "\\Inbox")?.path;
   d.transaction(() => {
     for (const f of list) {
       seen.add(f.path);
-      const special = f.path.toUpperCase() === "INBOX" ? "\\Inbox" : f.specialUse && KNOWN_SPECIAL.has(f.specialUse) ? f.specialUse : null;
+      const isInbox = explicitInbox ? f.path === explicitInbox : f.path.toUpperCase() === "INBOX";
+      const special = isInbox ? "\\Inbox" : f.specialUse && KNOWN_SPECIAL.has(f.specialUse) && f.specialUse !== "\\Inbox" ? f.specialUse : null;
       ins.run({
         account_id: accountId,
         path: f.path,
-        name: f.path.toUpperCase() === "INBOX" ? "받은편지함" : f.name,
+        name: special === "\\Inbox" ? "받은편지함" : f.name,
         delimiter: f.delimiter ?? null,
         special_use: special,
         selectable: f.flags?.has("\\Noselect") || f.flags?.has("\\NonExistent") ? 0 : 1,
@@ -141,9 +144,41 @@ function hasAttachment(s?: MessageStructureObject): boolean {
   return false;
 }
 
+// 1990-01-01 이전이나 계산 불가 값은 잘못된 날짜로 간주
+const MIN_VALID_MS = Date.UTC(1990, 0, 1);
+const FUTURE_TOLERANCE_MS = 24 * 60 * 60 * 1000;
+
+function toEpochMs(v: Date | string | number | null | undefined): number | null {
+  if (v == null || v === "") return null;
+  const ms = v instanceof Date ? v.getTime() : typeof v === "number" ? v : Date.parse(v);
+  return Number.isFinite(ms) && ms >= MIN_VALID_MS ? ms : null;
+}
+
+/**
+ * 메일 시각을 UTC epoch(ms)로 정규화.
+ * 1) Date 헤더 (타임존 오프셋 포함 → epoch로 변환되므로 서버/브라우저 TZ와 무관)
+ * 2) 헤더가 없거나 파싱 불가하면 IMAP INTERNALDATE
+ * 3) 헤더가 서버 수신 시각보다 하루 이상 미래면(스팸·잘못된 시계) INTERNALDATE 사용
+ */
+export function normalizeDate(header: Date | string | undefined, internal: Date | string | undefined): { dateMs: number; internalMs: number | null } {
+  const h = toEpochMs(header);
+  const i = toEpochMs(internal);
+  let dateMs: number;
+  if (h != null && (i == null || h <= i + FUTURE_TOLERANCE_MS)) dateMs = h;
+  else if (i != null) dateMs = i;
+  else if (h != null) dateMs = Math.min(h, Date.now());
+  else dateMs = Date.now();
+  return { dateMs, internalMs: i };
+}
+
 export function localUids(folderId: number): Map<number, number> {
   const rows = db().prepare(`SELECT uid, id FROM messages WHERE folder_id = ?`).all(folderId) as { uid: number; id: number }[];
   return new Map(rows.map((r) => [r.uid, r.id]));
+}
+
+export function findByMessageId(folderId: number, messageId: string): number | undefined {
+  const r = db().prepare(`SELECT id FROM messages WHERE folder_id = ? AND message_id = ? LIMIT 1`).get(folderId, messageId) as { id: number } | undefined;
+  return r?.id;
 }
 
 export function maxLocalUid(folderId: number): number {
@@ -162,9 +197,9 @@ export function upsertFetched(accountId: number, folderId: number, msgs: FetchMe
   const updFlags = d.prepare(`UPDATE messages SET seen=?, flagged=?, answered=? WHERE id=?`);
   const ins = d.prepare(
     `INSERT INTO messages (account_id, folder_id, uid, message_id, in_reply_to, refs, subject, from_name, from_addr,
-       to_json, cc_json, reply_to_json, date, size, seen, flagged, answered, has_attachments)
+       to_json, cc_json, reply_to_json, bcc_json, date_ms, internal_date_ms, size, seen, flagged, answered, has_attachments)
      VALUES (@account_id, @folder_id, @uid, @message_id, @in_reply_to, @refs, @subject, @from_name, @from_addr,
-       @to_json, @cc_json, @reply_to_json, @date, @size, @seen, @flagged, @answered, @has_attachments)`,
+       @to_json, @cc_json, @reply_to_json, @bcc_json, @date_ms, @internal_date_ms, @size, @seen, @flagged, @answered, @has_attachments)`,
   );
   d.transaction(() => {
     for (const m of msgs) {
@@ -180,8 +215,7 @@ export function upsertFetched(accountId: number, folderId: number, msgs: FetchMe
       if (!m.envelope) continue;
       const env = m.envelope;
       const from = env.from?.[0] ?? env.sender?.[0];
-      const dateVal = env.date ?? m.internalDate;
-      const date = dateVal ? new Date(dateVal).getTime() : Date.now();
+      const { dateMs, internalMs } = normalizeDate(env.date, m.internalDate);
       const res = ins.run({
         account_id: accountId,
         folder_id: folderId,
@@ -195,7 +229,9 @@ export function upsertFetched(accountId: number, folderId: number, msgs: FetchMe
         to_json: JSON.stringify(addrList(env.to)),
         cc_json: JSON.stringify(addrList(env.cc)),
         reply_to_json: JSON.stringify(addrList(env.replyTo)),
-        date: isNaN(date) ? Date.now() : date,
+        bcc_json: JSON.stringify(addrList(env.bcc)),
+        date_ms: dateMs,
+        internal_date_ms: internalMs,
         size: m.size ?? 0,
         seen,
         flagged,
@@ -296,7 +332,9 @@ interface MessageRow {
   to_json: string;
   cc_json: string;
   reply_to_json: string;
-  date: number;
+  bcc_json: string;
+  date_ms: number;
+  internal_date_ms: number | null;
   size: number;
   seen: number;
   flagged: number;
@@ -308,7 +346,7 @@ interface MessageRow {
   text: string | null;
 }
 
-const SUMMARY_COLS = `m.id, m.account_id, m.folder_id, m.subject, m.from_name, m.from_addr, m.to_json, m.date, m.seen,
+const SUMMARY_COLS = `m.id, m.account_id, m.folder_id, m.subject, m.from_name, m.from_addr, m.to_json, m.date_ms, m.uid, m.seen,
   m.flagged, m.answered, m.has_attachments, m.snippet`;
 
 function toSummary(r: MessageRow): MessageSummary {
@@ -320,7 +358,8 @@ function toSummary(r: MessageRow): MessageSummary {
     fromName: r.from_name,
     fromAddr: r.from_addr,
     to: JSON.parse(r.to_json),
-    date: r.date,
+    date: r.date_ms,
+    uid: r.uid,
     seen: !!r.seen,
     flagged: !!r.flagged,
     answered: !!r.answered,
@@ -346,7 +385,7 @@ export interface ListOptions {
   accountId?: number; // 통합 범위를 특정 계정으로 좁힐 때
   q?: string;
   filter?: "all" | "unread" | "flagged" | "attachments";
-  before?: { date: number; id: number };
+  before?: { date: number; uid: number; id: number };
   limit?: number;
 }
 
@@ -391,13 +430,15 @@ export function listMessages(opts: ListOptions): { items: MessageSummary[]; hasM
     }
   }
   if (opts.before) {
-    where.push("(m.date < ? OR (m.date = ? AND m.id < ?))");
-    params.push(opts.before.date, opts.before.date, opts.before.id);
+    // 정렬 키 (date_ms, uid, id) 기준 커서
+    const b = opts.before;
+    where.push("(m.date_ms < ? OR (m.date_ms = ? AND (m.uid < ? OR (m.uid = ? AND m.id < ?))))");
+    params.push(b.date, b.date, b.uid, b.uid, b.id);
   }
 
   const sql = `SELECT ${SUMMARY_COLS} FROM messages m ${join}
     ${where.length ? "WHERE " + where.join(" AND ") : ""}
-    ORDER BY m.date DESC, m.id DESC LIMIT ${limit + 1}`;
+    ORDER BY m.date_ms DESC, m.uid DESC, m.id DESC LIMIT ${limit + 1}`;
   const rows = db().prepare(sql).all(...params) as MessageRow[];
   return { items: rows.slice(0, limit).map(toSummary), hasMore: rows.length > limit };
 }
@@ -439,6 +480,7 @@ export function toDetail(r: MessageRow & { folder_path: string }): MessageDetail
     references: r.refs,
     cc: JSON.parse(r.cc_json),
     replyTo: JSON.parse(r.reply_to_json),
+    bcc: JSON.parse(r.bcc_json || "[]"),
     html: r.html,
     text: r.text,
     attachments: listAttachments(r.id),
@@ -462,7 +504,7 @@ export function deleteLocal(ids: number[]) {
 export function pendingBodies(folderId: number, limit: number, maxSize: number): { id: number; uid: number }[] {
   return db()
     .prepare(
-      `SELECT id, uid FROM messages WHERE folder_id = ? AND body_fetched = 0 AND size <= ? ORDER BY date DESC LIMIT ?`,
+      `SELECT id, uid FROM messages WHERE folder_id = ? AND body_fetched = 0 AND size <= ? ORDER BY date_ms DESC, uid DESC LIMIT ?`,
     )
     .all(folderId, maxSize, limit) as { id: number; uid: number }[];
 }

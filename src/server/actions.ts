@@ -7,6 +7,14 @@ import * as store from "./store";
 import { sync } from "./sync";
 import type { MessageAction } from "@/lib/types";
 
+const UID_CHUNK = 100;
+
+function chunkUids(uids: number[]): string[] {
+  const out: string[] = [];
+  for (let i = 0; i < uids.length; i += UID_CHUNK) out.push(uids.slice(i, i + UID_CHUNK).join(","));
+  return out;
+}
+
 /** 여러 메일에 대한 일괄 작업. 로컬 DB를 먼저 바꿔 UI를 즉시 반영하고 IMAP에 적용 */
 export async function applyAction(ids: number[], action: MessageAction, targetFolderId?: number) {
   const rows = store.getMessageRows(ids);
@@ -20,7 +28,8 @@ export async function applyAction(ids: number[], action: MessageAction, targetFo
   const errors: string[] = [];
   for (const group of groups.values()) {
     const { account_id: accountId, folder_id: folderId, folder_path: path, special_use } = group[0];
-    const uids = group.map((r) => r.uid).join(",");
+    // 대량 선택 시 명령줄이 너무 길어지지 않도록 100개 단위로 나눠 실행
+    const chunks = chunkUids(group.map((r) => r.uid));
     const localIds = group.map((r) => r.id);
     try {
       const w = sync.worker(accountId);
@@ -30,18 +39,22 @@ export async function applyAction(ids: number[], action: MessageAction, targetFo
           store.setLocalFlags(localIds, "seen", action === "seen");
           store.refreshFolderCounts(folderId);
           emit({ type: "messages:changed", accountId, folderId });
-          await w.withFolder(path, (c) =>
-            action === "seen" ? c.messageFlagsAdd(uids, ["\\Seen"], { uid: true }) : c.messageFlagsRemove(uids, ["\\Seen"], { uid: true }),
-          );
+          await w.withFolder(path, async (c) => {
+            for (const uids of chunks)
+              if (action === "seen") await c.messageFlagsAdd(uids, ["\\Seen"], { uid: true });
+              else await c.messageFlagsRemove(uids, ["\\Seen"], { uid: true });
+          });
           break;
         }
         case "flag":
         case "unflag": {
           store.setLocalFlags(localIds, "flagged", action === "flag");
           emit({ type: "messages:changed", accountId, folderId });
-          await w.withFolder(path, (c) =>
-            action === "flag" ? c.messageFlagsAdd(uids, ["\\Flagged"], { uid: true }) : c.messageFlagsRemove(uids, ["\\Flagged"], { uid: true }),
-          );
+          await w.withFolder(path, async (c) => {
+            for (const uids of chunks)
+              if (action === "flag") await c.messageFlagsAdd(uids, ["\\Flagged"], { uid: true });
+              else await c.messageFlagsRemove(uids, ["\\Flagged"], { uid: true });
+          });
           break;
         }
         case "delete": {
@@ -49,28 +62,36 @@ export async function applyAction(ids: number[], action: MessageAction, targetFo
           store.deleteLocal(localIds);
           store.refreshFolderCounts(folderId);
           emit({ type: "messages:changed", accountId, folderId });
+          const toTrash = trash && special_use !== "\\Trash" && trash.path !== path;
           await w.withFolder(path, async (c) => {
-            if (trash && special_use !== "\\Trash" && trash.path !== path) await c.messageMove(uids, trash.path, { uid: true });
-            else await c.messageDelete(uids, { uid: true }); // 휴지통에서 삭제 = 영구 삭제
+            for (const uids of chunks)
+              if (toTrash) await c.messageMove(uids, trash.path, { uid: true });
+              else await c.messageDelete(uids, { uid: true }); // 휴지통에서 삭제 = 영구 삭제
           });
           if (trash) void w.syncFolder(trash.id).catch(() => {});
           break;
         }
         case "archive":
+        case "spam":
         case "move": {
           const target =
             action === "archive"
               ? store.getSpecialFolder(accountId, "\\Archive") ?? store.getSpecialFolder(accountId, "\\All")
-              : targetFolderId
-                ? store.getFolder(targetFolderId)
-                : undefined;
-          if (!target) throw new Error(action === "archive" ? "보관함 폴더가 없습니다." : "대상 폴더를 찾을 수 없습니다.");
+              : action === "spam"
+                ? store.getSpecialFolder(accountId, "\\Junk")
+                : targetFolderId
+                  ? store.getFolder(targetFolderId)
+                  : undefined;
+          if (!target)
+            throw new Error(action === "archive" ? "보관함 폴더가 없습니다." : action === "spam" ? "스팸편지함 폴더가 없습니다." : "대상 폴더를 찾을 수 없습니다.");
           if (target.account_id !== accountId) throw new Error("다른 계정의 폴더로는 이동할 수 없습니다.");
           if (target.id === folderId) break;
           store.deleteLocal(localIds);
           store.refreshFolderCounts(folderId);
           emit({ type: "messages:changed", accountId, folderId });
-          await w.withFolder(path, (c) => c.messageMove(uids, target.path, { uid: true }));
+          await w.withFolder(path, async (c) => {
+            for (const uids of chunks) await c.messageMove(uids, target.path, { uid: true });
+          });
           void w.syncFolder(target.id).catch(() => {});
           break;
         }
@@ -125,27 +146,57 @@ export async function testSmtp(c: AccountCredentials) {
   }
 }
 
-/** Gmail/Outlook 계열은 SMTP 발송 시 보낸편지함에 자동 저장됨 → 중복 저장 방지 */
+/** SMTP 발송 시 서버가 보낸편지함에 자동 저장하는 서비스 (Gmail·Outlook·네이버·다음/카카오·네이버웍스) */
 function serverSavesSent(host: string) {
-  return /(gmail|googlemail|outlook|office365|hotmail|live)\.com$/i.test(host);
+  return /(^|\.)(gmail\.com|googlemail\.com|outlook\.com|office365\.com|hotmail\.com|live\.com|naver\.com|daum\.net|hanmail\.net|kakao\.com|worksmobile\.com)$/i.test(host);
 }
 
-export async function sendMail(input: SendInput) {
-  const c = getCredentials(input.accountId);
+const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+
+/**
+ * 보낸편지함 저장 (중복 방지).
+ * Sent 폴더를 동기화해 같은 Message-ID가 이미 있으면 APPEND 하지 않는다.
+ * 자동 저장 서버는 반영까지 잠시 걸릴 수 있어 몇 차례 다시 확인한 뒤에만 직접 저장한다.
+ */
+async function saveToSent(accountId: number, smtpHost: string, raw: Buffer, messageId: string | undefined) {
+  const sent = store.getSpecialFolder(accountId, "\\Sent");
+  if (!sent) return;
+  const w = sync.worker(accountId);
+  const waits = serverSavesSent(smtpHost) ? [1500, 2500, 4000] : [0];
+  for (const ms of waits) {
+    if (ms) await sleep(ms);
+    await w.syncFolder(sent.id);
+    if (messageId && store.findByMessageId(sent.id, messageId)) return; // 이미 저장됨
+  }
+  const client = await w.ops();
+  await client.append(sent.path, raw, ["\\Seen"]);
+  await w.syncFolder(sent.id);
+}
+
+/** 원본(전달·이어 쓰는 임시보관 메일)의 첨부를 가져옴. 본문이 아직 캐시에 없으면 먼저 받아온다 */
+async function sourceAttachments(accountId: number, messageId: number): Promise<Mail.Attachment[]> {
+  const row = store.getMessageRow(messageId);
+  if (!row) return [];
+  if (!row.body_fetched) await sync.worker(accountId).fetchBody(messageId);
+  const out: Mail.Attachment[] = [];
+  for (const a of store.listAttachments(messageId)) {
+    if (a.inline) continue;
+    const full = store.getAttachment(messageId, a.id);
+    if (full) out.push({ filename: full.filename, contentType: full.content_type, content: full.content });
+  }
+  return out;
+}
+
+async function buildMail(input: SendInput, c: AccountCredentials): Promise<Mail.Options> {
   const attachments: Mail.Attachment[] = input.attachments.map((a) => ({
     filename: a.filename,
     contentType: a.contentType,
     content: a.content,
   }));
-  if (input.forwardAttachmentsFrom) {
-    for (const a of store.listAttachments(input.forwardAttachmentsFrom)) {
-      const full = store.getAttachment(input.forwardAttachmentsFrom, a.id);
-      if (full && !a.inline) attachments.push({ filename: full.filename, contentType: full.content_type, content: full.content });
-    }
-  }
-  const mail: Mail.Options = {
+  if (input.forwardAttachmentsFrom) attachments.push(...(await sourceAttachments(input.accountId, input.forwardAttachmentsFrom)));
+  return {
     from: { name: c.name, address: c.email },
-    to: input.to,
+    to: input.to || undefined,
     cc: input.cc || undefined,
     bcc: input.bcc || undefined,
     subject: input.subject,
@@ -155,6 +206,51 @@ export async function sendMail(input: SendInput) {
     references: input.references || undefined,
     attachments,
   };
+}
+
+/** 임시보관 메일을 서버(Drafts)와 로컬에서 영구 삭제 */
+export async function deleteDraft(draftId: number) {
+  const row = store.getMessageRow(draftId);
+  if (!row) return;
+  const accountId = row.account_id; // 작성 중 보내는 계정을 바꿔도 이전 임시본은 원래 계정에서 삭제
+  store.deleteLocal([draftId]);
+  store.refreshFolderCounts(row.folder_id);
+  emit({ type: "messages:changed", accountId, folderId: row.folder_id });
+  await sync.worker(accountId).withFolder(row.folder_path, (cl) => cl.messageDelete(String(row.uid), { uid: true }));
+}
+
+/**
+ * 임시 저장: 원문을 Drafts 폴더에 APPEND(\Draft) 후 이전 임시본은 삭제.
+ * IMAP은 메일 수정이 불가하므로 '새로 저장 + 이전본 삭제' 방식. 새 로컬 id를 반환.
+ */
+export async function saveDraft(input: SendInput & { draftId?: number }): Promise<{ draftId: number | null }> {
+  const c = getCredentials(input.accountId);
+  const drafts = store.getSpecialFolder(input.accountId, "\\Drafts");
+  if (!drafts) throw new Error("이 계정에는 임시보관함 폴더가 없습니다.");
+  const mail = await buildMail(input, c);
+  const node = new MailComposer(mail).compile();
+  (node as unknown as { keepBcc: boolean }).keepBcc = true; // 임시본에는 숨은참조 유지
+  const raw: Buffer = await node.build();
+
+  const w = sync.worker(input.accountId);
+  const client = await w.ops();
+  const res = await client.append(drafts.path, raw, ["\\Draft", "\\Seen"]);
+  if (input.draftId) await deleteDraft(input.draftId).catch(() => {});
+  await w.syncFolder(drafts.id);
+
+  let draftId: number | null = null;
+  if (res && res.uid) draftId = store.localUids(drafts.id).get(res.uid) ?? null;
+  if (draftId == null) {
+    // UIDPLUS 미지원 서버: 가장 최근 UID를 새 임시본으로 간주
+    const max = store.maxLocalUid(drafts.id);
+    draftId = max ? store.localUids(drafts.id).get(max) ?? null : null;
+  }
+  return { draftId };
+}
+
+export async function sendMail(input: SendInput & { draftId?: number }) {
+  const c = getCredentials(input.accountId);
+  const mail = await buildMail(input, c);
 
   // 보낸편지함 저장용 원문을 먼저 생성 (같은 Message-ID 사용)
   const raw: Buffer = await new MailComposer({ ...mail, bcc: undefined }).compile().build();
@@ -165,12 +261,8 @@ export async function sendMail(input: SendInput) {
   void (async () => {
     try {
       const w = sync.worker(input.accountId);
-      const sent = store.getSpecialFolder(input.accountId, "\\Sent");
-      if (sent && !serverSavesSent(c.smtp.host)) {
-        const client = await w.ops();
-        await client.append(sent.path, raw, ["\\Seen"]);
-      }
-      if (sent) await w.syncFolder(sent.id);
+      if (input.draftId) await deleteDraft(input.draftId).catch(() => {});
+      await saveToSent(input.accountId, c.smtp.host, raw, messageId);
       if (input.replyToMessageId) {
         const row = store.getMessageRow(input.replyToMessageId);
         if (row) {

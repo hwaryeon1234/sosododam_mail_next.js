@@ -6,7 +6,7 @@ export const dynamic = "force-dynamic";
 
 /**
  * GET /api/messages?scope=unified:inbox|unified:unread|unified:flagged|folder:<id>|account:<id>
- *   &account=<id>&q=검색어&filter=unread|flagged|attachments&beforeDate=&beforeId=
+ *   &account=<id>&q=검색어&filter=unread|flagged|attachments&beforeDate=&beforeUid=&beforeId=
  */
 export const GET = handle(async (req: Request) => {
   const sp = new URL(req.url).searchParams;
@@ -19,12 +19,13 @@ export const GET = handle(async (req: Request) => {
 
   const beforeDate = intParam(sp.get("beforeDate"));
   const beforeId = intParam(sp.get("beforeId"));
+  const beforeUid = intParam(sp.get("beforeUid"));
   const opts: ListOptions = {
     scope,
     accountId: intParam(sp.get("account")),
     q: sp.get("q") ?? undefined,
     filter: (sp.get("filter") as ListOptions["filter"]) ?? "all",
-    before: beforeDate != null && beforeId != null ? { date: beforeDate, id: beforeId } : undefined,
+    before: beforeDate != null && beforeId != null ? { date: beforeDate, uid: beforeUid ?? Number.MAX_SAFE_INTEGER, id: beforeId } : undefined,
     limit: intParam(sp.get("limit")),
   };
   return ok(listMessages(opts));

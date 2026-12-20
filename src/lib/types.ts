@@ -61,7 +61,9 @@ export interface MessageSummary {
   fromName: string;
   fromAddr: string;
   to: Address[];
+  /** UTC epoch ms (정규화된 메일 시각) */
   date: number;
+  uid: number;
   seen: boolean;
   flagged: boolean;
   answered: boolean;
@@ -84,6 +86,7 @@ export interface MessageDetail extends MessageSummary {
   references: string | null;
   cc: Address[];
   replyTo: Address[];
+  bcc: Address[];
   html: string | null;
   text: string | null;
   attachments: AttachmentDTO[];
@@ -105,4 +108,4 @@ export type MailboxScope =
   | { kind: "folder"; folderId: number }
   | { kind: "account-inbox"; accountId: number };
 
-export type MessageAction = "seen" | "unseen" | "flag" | "unflag" | "delete" | "move" | "archive";
+export type MessageAction = "seen" | "unseen" | "flag" | "unflag" | "delete" | "move" | "archive" | "spam";
