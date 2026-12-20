@@ -43,6 +43,16 @@ export const api = {
   saveDraft: (fd: FormData) => req<{ draftId: number | null }>("/api/drafts", { method: "POST", body: fd }),
   deleteDraft: (id: number) => req(`/api/drafts?id=${id}`, { method: "DELETE" }),
   logout: () => req("/api/auth/logout", { method: "POST" }),
+  // ── 보안 ──
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  security: () => req<any>("/api/auth/security"),
+  otpSetup: (password: string) => req<{ secret: string; uri: string; qr: string }>("/api/auth/otp/setup", { method: "POST", body: JSON.stringify({ password }) }),
+  otpEnable: (code: string) => req<{ recoveryCodes: string[]; revokedOthers: number }>("/api/auth/otp/enable", { method: "POST", body: JSON.stringify({ code }) }),
+  otpDisable: (password: string, code: string) => req("/api/auth/otp/disable", { method: "POST", body: JSON.stringify({ password, code }) }),
+  otpRecovery: (password: string, code: string) =>
+    req<{ recoveryCodes: string[] }>("/api/auth/otp/recovery", { method: "POST", body: JSON.stringify({ password, code }) }),
+  revokeSession: (id: string) => req("/api/auth/sessions", { method: "POST", body: JSON.stringify({ id }) }),
+  revokeOthers: () => req<{ revoked: number }>("/api/auth/sessions", { method: "POST", body: JSON.stringify({ others: true }) }),
   appSettings: () => req<{ appName: string; defaultName: string }>("/api/settings/app"),
   saveAppName: (appName: string) => req<{ appName: string }>("/api/settings/app", { method: "PUT", body: JSON.stringify({ appName }) }),
   // ── 설정 ──

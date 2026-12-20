@@ -1,4 +1,5 @@
 import { bus, type ServerEvent } from "@/server/events";
+import { requireSession } from "@/server/auth";
 import { sync } from "@/server/sync";
 
 export const dynamic = "force-dynamic";
@@ -6,6 +7,7 @@ export const runtime = "nodejs";
 
 /** Server-Sent Events: 새 메일·상태 변경을 실시간 푸시 */
 export async function GET(req: Request) {
+  if ((await requireSession(req)) === null) return Response.json({ error: "로그인이 필요합니다.", code: "unauthorized" }, { status: 401 });
   sync.start();
   const encoder = new TextEncoder();
   let cleanup = () => {};

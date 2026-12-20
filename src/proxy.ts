@@ -24,7 +24,7 @@ export async function proxy(req: NextRequest) {
   }
 
   if (!authEnabled()) return NextResponse.next();
-  if (pathname === "/login" || pathname === "/api/auth/login") return NextResponse.next();
+  if (pathname === "/login" || pathname === "/api/auth/login" || pathname === "/api/auth/otp") return NextResponse.next();
 
   if (await verifySessionToken(req.cookies.get(SESSION_COOKIE)?.value)) return NextResponse.next();
 

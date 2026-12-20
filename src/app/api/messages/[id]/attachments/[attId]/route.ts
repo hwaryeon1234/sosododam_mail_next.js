@@ -1,3 +1,4 @@
+import { requireSession } from "@/server/auth";
 import { getAttachment } from "@/server/store";
 
 export const dynamic = "force-dynamic";
@@ -6,6 +7,7 @@ const SAFE_INLINE = /^(image\/(png|jpe?g|gif|webp|bmp|avif)|application\/pdf|tex
 
 /** 첨부 다운로드. ?inline=1 은 cid 인라인 이미지/미리보기용 (안전한 타입만 inline 허용) */
 export async function GET(req: Request, ctx: { params: Promise<{ id: string; attId: string }> }) {
+  if ((await requireSession(req)) === null) return new Response("로그인이 필요합니다.", { status: 401 });
   const { id, attId } = await ctx.params;
   const att = getAttachment(Number(id), Number(attId));
   if (!att) return new Response("Not found", { status: 404 });
