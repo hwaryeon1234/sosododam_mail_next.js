@@ -11,16 +11,20 @@ export default function SyncBadge({
   accounts,
   connected,
   onReconnect,
+  syncing,
+  onSyncNow,
 }: {
   statuses: AccountStatus[];
   accounts: AccountDTO[];
   connected: boolean;
   onReconnect: () => void;
+  syncing: boolean;
+  onSyncNow: () => void;
 }) {
   const [open, setOpen] = useState(false);
   const active = statuses.filter((s) => s.state !== "offline");
   const errors = active.filter((s) => s.state === "error");
-  const syncing = active.filter((s) => s.state === "connecting" || s.state === "syncing");
+  const connecting = active.filter((s) => s.state === "connecting" || s.state === "syncing");
 
   let tone: "live" | "sync" | "warn" | "off" = "live";
   let text = "실시간 동기화";
@@ -33,7 +37,7 @@ export default function SyncBadge({
   } else if (errors.length) {
     tone = "warn";
     text = `연결 오류 ${errors.length}`;
-  } else if (syncing.length) {
+  } else if (connecting.length) {
     tone = "sync";
     text = "동기화 중";
   }
@@ -48,7 +52,16 @@ export default function SyncBadge({
   };
 
   return (
-    <div className="relative">
+    <div className="relative flex items-center gap-1">
+      <button
+        onClick={onSyncNow}
+        disabled={syncing || !connected}
+        title="지금 동기화"
+        aria-label="지금 동기화"
+        className="inline-flex h-8 w-8 items-center justify-center rounded-full border border-line bg-paper text-ink-2 transition-colors hover:bg-sand hover:text-ink disabled:opacity-60"
+      >
+        <RefreshCw size={14} strokeWidth={ICON_STROKE} className={syncing ? "animate-spin" : ""} />
+      </button>
       <button
         onClick={() => setOpen((v) => !v)}
         className={cx(

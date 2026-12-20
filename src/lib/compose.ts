@@ -14,6 +14,8 @@ export interface ComposeDraft {
   replyToMessageId?: number;
   forwardAttachmentsFrom?: number;
   forwardAttachments?: AttachmentDTO[];
+  /** 이어 쓰는 임시보관 메일의 로컬 id (저장할 때마다 새 id로 교체됨) */
+  draftId?: number;
 }
 
 const ALLOWED_TAGS = new Set([
@@ -153,4 +155,36 @@ export function draftFrom(mode: "reply" | "replyAll" | "forward", m: MessageDeta
     references: [m.references, m.messageId].filter(Boolean).join(" ") || undefined,
     replyToMessageId: m.id,
   });
+}
+
+/** 작성창이 붙이는 바깥 서식 div(data-sdm-body)를 벗겨 저장할 때마다 중첩되지 않게 함 */
+function unwrapBody(html: string): string {
+  const doc = new DOMParser().parseFromString(html, "text/html");
+  const wrap = doc.querySelector("[data-sdm-body]");
+  return wrap ? wrap.innerHTML : html;
+}
+
+/** 작성창 HTML을 발송용으로 감쌈 */
+export function wrapBody(inner: string): string {
+  return `<div data-sdm-body="1" style="font-family:-apple-system,'Apple SD Gothic Neo','Pretendard',sans-serif;font-size:14px;line-height:1.6;">${inner}</div>`;
+}
+
+/** 임시보관함의 메일을 이어서 작성 */
+export function draftFromSaved(m: MessageDetail): ComposeDraft {
+  const files = m.attachments.filter((a) => !a.inline);
+  return {
+    key: seq++,
+    accountId: m.accountId,
+    to: m.to.map(formatAddress).join(", "),
+    cc: m.cc.map(formatAddress).join(", "),
+    bcc: (m.bcc ?? []).map(formatAddress).join(", "),
+    subject: m.subject,
+    bodyHtml: m.html ? sanitizeForQuote(unwrapBody(m.html)) : textToHtml(m.text ?? ""),
+    inReplyTo: m.inReplyTo ?? undefined,
+    references: m.references ?? undefined,
+    draftId: m.id,
+    // 임시본의 첨부는 원본 메일 첨부처럼 다시 실어 보냄
+    forwardAttachmentsFrom: files.length ? m.id : undefined,
+    forwardAttachments: files,
+  };
 }

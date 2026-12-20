@@ -2,7 +2,7 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { api } from "@/lib/api";
-import { draftFrom, newDraft, type ComposeDraft } from "@/lib/compose";
+import { draftFrom, draftFromSaved, newDraft, type ComposeDraft } from "@/lib/compose";
 import type { AccountDTO, AccountStatus, FolderDTO, MessageAction, MessageDetail, MessageSummary } from "@/lib/types";
 import AccountManager from "./AccountManager";
 import Composer from "./Composer";
@@ -31,7 +31,7 @@ function useDebounced<T>(value: T, ms: number): T {
   return v;
 }
 
-export default function MailApp() {
+export default function MailApp({ authEnabled = false }: { authEnabled?: boolean }) {
   const [accounts, setAccounts] = useState<AccountDTO[]>([]);
   const [folders, setFolders] = useState<FolderDTO[]>([]);
   const [statuses, setStatuses] = useState<AccountStatus[]>([]);
@@ -57,6 +57,10 @@ export default function MailApp() {
   const [toasts, setToasts] = useState<ToastItem[]>([]);
   const [blockRemote, setBlockRemote] = useState(false);
   const searchRef = useRef<HTMLInputElement>(null);
+  // 다중 선택 (체크박스)
+  const [checked, setChecked] = useState<Set<number>>(new Set());
+  const anchorId = useRef<number | null>(null);
+  const [syncing, setSyncing] = useState(false);
 
   const accountMap = useMemo(() => new Map(accounts.map((a) => [a.id, a])), [accounts]);
 
@@ -129,7 +133,7 @@ export default function MailApp() {
     const reqId = ++listReq.current;
     setListLoading(true);
     try {
-      const res = await api.messages(listParams({ limit: PAGE, beforeDate: last.date, beforeId: last.id }));
+      const res = await api.messages(listParams({ limit: PAGE, beforeDate: last.date, beforeUid: last.uid, beforeId: last.id }));
       if (reqId !== listReq.current) return;
       setItems((cur) => [...cur, ...res.items.filter((m) => !cur.some((c) => c.id === m.id))]);
       setHasMore(res.hasMore);
@@ -180,6 +184,10 @@ export default function MailApp() {
       es.onopen = () => setConnected(true);
       es.onerror = () => {
         setConnected(false);
+        // 세션이 만료되어 끊긴 경우 로그인 화면으로
+        void fetch("/api/status").then((r) => {
+          if (r.status === 401) window.location.href = "/login";
+        });
         // 브라우저가 자동 재연결하지만, 닫힌 경우 수동으로
         if (es?.readyState === EventSource.CLOSED) {
           es.close();
@@ -271,7 +279,13 @@ export default function MailApp() {
   const runAction = useCallback(
     async (ids: number[], action: MessageAction, targetFolderId?: number) => {
       if (!ids.length) return;
-      const removes = action === "delete" || action === "move" || action === "archive";
+      const removes = action === "delete" || action === "move" || action === "archive" || action === "spam";
+      setChecked((cur) => {
+        if (!cur.size) return cur;
+        const next = new Set(cur);
+        if (removes) ids.forEach((id) => next.delete(id));
+        return next;
+      });
       // 낙관적 반영
       if (removes) {
         const idx = items.findIndex((m) => m.id === ids[0]);
@@ -288,9 +302,10 @@ export default function MailApp() {
       }
       try {
         await api.action(ids, action, targetFolderId);
-        if (action === "delete") toast("메일을 삭제했습니다.");
+        if (action === "delete") toast(ids.length > 1 ? `메일 ${ids.length}통을 삭제했습니다.` : "메일을 삭제했습니다.");
         if (action === "archive") toast("보관함으로 옮겼습니다.");
-        if (action === "move") toast("메일을 이동했습니다.");
+        if (action === "move") toast(ids.length > 1 ? `메일 ${ids.length}통을 이동했습니다.` : "메일을 이동했습니다.");
+        if (action === "spam") toast(ids.length > 1 ? `메일 ${ids.length}통을 스팸편지함으로 옮겼습니다.` : "스팸편지함으로 옮겼습니다.");
       } catch (e) {
         toast((e as Error).message, "error");
         void refreshList();
@@ -305,7 +320,9 @@ export default function MailApp() {
         setManager({ open: true, mode: "new" });
         return;
       }
-      if (mode && shownDetail) {
+      if (mode === "draft" && shownDetail) {
+        setDraft(draftFromSaved(shownDetail));
+      } else if (mode && mode !== "draft" && shownDetail) {
         setDraft(draftFrom(mode, shownDetail, accountMap.get(shownDetail.accountId)));
       } else {
         // 계정 범위를 보고 있으면 그 계정으로 작성
@@ -374,13 +391,14 @@ export default function MailApp() {
           if (cur) void runAction([cur.id], cur.seen ? "unseen" : "seen");
           break;
         case "Escape":
-          setSelectedId(null);
+          if (checked.size) setChecked(new Set());
+          else setSelectedId(null);
           break;
       }
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [items, selectedId, shownDetail, draft, manager.open, openCompose, runAction]);
+  }, [items, selectedId, shownDetail, draft, manager.open, openCompose, runAction, checked]);
 
   // ───────── 표시용 계산 ─────────
   const unifiedUnread = useMemo(() => folders.filter((f) => f.specialUse === "\\Inbox").reduce((s, f) => s + f.unread, 0), [folders]);
@@ -409,6 +427,63 @@ export default function MailApp() {
     else nav.clearAppBadge?.().catch(() => {});
   }, [unifiedUnread]);
 
+  // 목록 범위·검색·필터가 바뀌면 선택 해제
+  useEffect(() => {
+    setChecked(new Set());
+    anchorId.current = null;
+  }, [scope, accountFilter, debouncedQuery, filter]);
+
+  /** 체크박스: Shift+클릭이면 마지막으로 누른 항목부터 범위 선택 */
+  const toggleCheck = useCallback(
+    (m: MessageSummary, shift: boolean) => {
+      // 업데이트 함수는 나중에 실행되므로 기준점을 미리 읽어 둔다
+      const anchor = anchorId.current;
+      setChecked((cur) => {
+        const next = new Set(cur);
+        const willCheck = !cur.has(m.id);
+        if (shift && anchor != null) {
+          const a = items.findIndex((x) => x.id === anchor);
+          const b = items.findIndex((x) => x.id === m.id);
+          if (a >= 0 && b >= 0) {
+            const [from, to] = a < b ? [a, b] : [b, a];
+            for (let i = from; i <= to; i++) {
+              if (willCheck) next.add(items[i].id);
+              else next.delete(items[i].id);
+            }
+            return next;
+          }
+        }
+        if (willCheck) next.add(m.id);
+        else next.delete(m.id);
+        return next;
+      });
+      anchorId.current = m.id;
+    },
+    [items],
+  );
+
+  const currentFolderId = scope.startsWith("folder:") ? Number(scope.split(":")[1]) : undefined;
+  const syncNow = useCallback(async () => {
+    if (syncing) return;
+    setSyncing(true);
+    try {
+      const scopeAccount = scope.startsWith("account:") ? Number(scope.split(":")[1]) : undefined;
+      const res = await api.syncNow(scopeAccount, currentFolderId);
+      await Promise.all([refreshList(), loadAccounts()]);
+      if (res.failed.length) toast(`일부 계정을 동기화하지 못했습니다 (${res.failed.length}/${res.total})`, "error", { sub: res.failed[0] });
+      else toast(res.total ? "동기화를 마쳤습니다." : "동기화할 계정이 없습니다.");
+    } catch (e) {
+      toast((e as Error).message, "error");
+    } finally {
+      setSyncing(false);
+    }
+  }, [syncing, scope, currentFolderId, refreshList, loadAccounts, toast]);
+
+  const logout = useCallback(async () => {
+    await api.logout().catch(() => {});
+    window.location.href = "/login";
+  }, []);
+
   const changeScope = (s: string) => {
     setScope(s);
     setSelectedId(null);
@@ -427,6 +502,7 @@ export default function MailApp() {
         onCompose={() => openCompose()}
         onManage={() => setManager({ open: true, mode: "list" })}
         onAddAccount={() => setManager({ open: true, mode: "new" })}
+        onLogout={authEnabled ? () => void logout() : undefined}
       />
       <MessageList
         title={title}
@@ -440,6 +516,8 @@ export default function MailApp() {
               api.reconnect().catch(() => {});
               toast("끊긴 계정을 다시 연결합니다.");
             }}
+            syncing={syncing}
+            onSyncNow={() => void syncNow()}
           />
         }
         items={items}
@@ -460,6 +538,11 @@ export default function MailApp() {
         onToggleSeen={(m) => void runAction([m.id], m.seen ? "unseen" : "seen")}
         onDelete={(m) => void runAction([m.id], "delete")}
         searchRef={searchRef}
+        folders={folders}
+        checked={checked}
+        onToggleCheck={toggleCheck}
+        onCheckAll={(all) => setChecked(all ? new Set(items.map((m) => m.id)) : new Set())}
+        onBulk={(action, target) => void runAction([...checked], action, target)}
       />
       <MessageView
         message={shownDetail}
@@ -483,6 +566,7 @@ export default function MailApp() {
             toast("메일을 보냈습니다.");
           }}
           onError={(msg) => toast(msg, "error")}
+          onDraftSaved={(msg) => toast(msg)}
         />
       )}
 

@@ -11,6 +11,7 @@ import {
   Minimize2,
   Paperclip,
   Quote,
+  Save,
   RemoveFormatting,
   Send,
   Trash2,
@@ -19,8 +20,8 @@ import {
 } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { api } from "@/lib/api";
-import { signatureHtml, type ComposeDraft } from "@/lib/compose";
-import { fileSize, formatAddress } from "@/lib/format";
+import { signatureHtml, wrapBody, type ComposeDraft } from "@/lib/compose";
+import { TZ, fileSize, formatAddress } from "@/lib/format";
 import type { AccountDTO, Address } from "@/lib/types";
 import { ColorDot, ICON_STROKE, IconButton, cx } from "./ui";
 
@@ -111,23 +112,44 @@ export default function Composer({
   onClose,
   onSent,
   onError,
+  onDraftSaved,
 }: {
   draft: ComposeDraft;
   accounts: AccountDTO[];
   onClose: () => void;
   onSent: () => void;
   onError: (msg: string) => void;
+  onDraftSaved?: (msg: string) => void;
 }) {
   const [accountId, setAccountId] = useState<number | null>(draft.accountId ?? accounts[0]?.id ?? null);
-  const [to, setTo] = useState(draft.to);
-  const [cc, setCc] = useState(draft.cc);
-  const [bcc, setBcc] = useState(draft.bcc);
+  const [to, setToRaw] = useState(draft.to);
+  const [cc, setCcRaw] = useState(draft.cc);
+  const [bcc, setBccRaw] = useState(draft.bcc);
   const [showCc, setShowCc] = useState(!!(draft.cc || draft.bcc));
-  const [subject, setSubject] = useState(draft.subject);
-  const [files, setFiles] = useState<File[]>([]);
+  const [subject, setSubjectRaw] = useState(draft.subject);
+  const [files, setFilesRaw] = useState<File[]>([]);
+  const setTo = (v: string) => (markDirty(), setToRaw(v));
+  const setCc = (v: string) => (markDirty(), setCcRaw(v));
+  const setBcc = (v: string) => (markDirty(), setBccRaw(v));
+  const setSubject = (v: string) => (markDirty(), setSubjectRaw(v));
+  const setFiles = (fn: (f: File[]) => File[]) => (markDirty(), setFilesRaw(fn));
   const [keepFwd, setKeepFwd] = useState(true);
   const [sending, setSending] = useState(false);
   const [expanded, setExpanded] = useState(false);
+  // 임시 저장 상태: 이어 쓰는 임시본 id, 첨부 원본 id, 변경 버전
+  const [draftId, setDraftId] = useState<number | undefined>(draft.draftId);
+  const [fwdFrom, setFwdFrom] = useState<number | undefined>(draft.forwardAttachmentsFrom);
+  // 원본(전달·임시본)에서 함께 보낼 첨부 목록 (표시용)
+  const [carried, setCarried] = useState<{ id: string; filename: string; size: number }[]>(
+    () => draft.forwardAttachments?.map((a) => ({ id: `a${a.id}`, filename: a.filename, size: a.size })) ?? [],
+  );
+  const [saving, setSaving] = useState(false);
+  const [savedAt, setSavedAt] = useState<number | null>(null);
+  const version = useRef(0);
+  const savedVersion = useRef(0);
+  const markDirty = () => {
+    version.current++;
+  };
   const editor = useRef<HTMLDivElement>(null);
   const fileInput = useRef<HTMLInputElement>(null);
   const [dragOver, setDragOver] = useState(false);
@@ -145,6 +167,7 @@ export default function Composer({
 
   // 보내는 계정을 바꾸면 서명 교체
   const changeAccount = (id: number) => {
+    markDirty();
     setAccountId(id);
     const el = editor.current;
     if (!el) return;
@@ -171,29 +194,80 @@ export default function Composer({
     if (url && /^(https?:|mailto:)/i.test(url)) exec("createLink", url);
   };
 
-  const send = async () => {
-    if (sending) return;
-    if (!accountId) return onError("보내는 계정을 선택해 주세요.");
-    if (!to.trim()) return onError("받는 사람을 입력해 주세요.");
-    if (!subject.trim() && !window.confirm("제목 없이 보낼까요?")) return;
+  /** 발송·임시 저장 공용 폼 */
+  const buildForm = (forDraft: boolean) => {
     const el = editor.current!;
-    const html = `<div style="font-family:-apple-system,'Apple SD Gothic Neo','Pretendard',sans-serif;font-size:14px;line-height:1.6;">${el.innerHTML}</div>`;
     const fd = new FormData();
     fd.set("accountId", String(accountId));
     fd.set("to", to.replace(/,\s*$/, ""));
     fd.set("cc", cc.replace(/,\s*$/, ""));
     fd.set("bcc", bcc.replace(/,\s*$/, ""));
     fd.set("subject", subject);
-    fd.set("html", html);
+    fd.set("html", wrapBody(el.innerHTML));
     fd.set("text", el.innerText);
     if (draft.inReplyTo) fd.set("inReplyTo", draft.inReplyTo);
     if (draft.references) fd.set("references", draft.references);
-    if (draft.replyToMessageId) fd.set("replyToMessageId", String(draft.replyToMessageId));
-    if (draft.forwardAttachmentsFrom && keepFwd) fd.set("forwardAttachmentsFrom", String(draft.forwardAttachmentsFrom));
+    if (draft.replyToMessageId && !forDraft) fd.set("replyToMessageId", String(draft.replyToMessageId));
+    if (fwdFrom && keepFwd) fd.set("forwardAttachmentsFrom", String(fwdFrom));
+    if (draftId) fd.set("draftId", String(draftId));
     files.forEach((f) => fd.append("files", f));
+    return fd;
+  };
+
+  const savingRef = useRef(false);
+  /** 임시보관함에 저장. 저장할 내용이 없거나 이미 저장 중이면 건너뜀 */
+  const saveDraft = async (manual: boolean): Promise<boolean> => {
+    if (!accountId || savingRef.current || sending) return false;
+    if (!manual && version.current === savedVersion.current) return true;
+    const v = version.current;
+    savingRef.current = true;
+    setSaving(true);
+    try {
+      const prevDraft = draftId;
+      const res = await api.saveDraft(buildForm(true));
+      savedVersion.current = v;
+      // 업로드한 파일은 이제 임시본에 들어 있으므로, 이후에는 임시본을 첨부 원본으로 사용
+      if (res.draftId) {
+        setDraftId(res.draftId);
+        const carriesOld = !!fwdFrom && keepFwd;
+        if (files.length || carriesOld || (fwdFrom && fwdFrom === prevDraft)) {
+          setCarried([
+            ...(carriesOld ? carried : []),
+            ...files.map((f, i) => ({ id: `f${Date.now()}-${i}`, filename: f.name, size: f.size })),
+          ]);
+          setFwdFrom(carriesOld || files.length ? res.draftId : undefined);
+          setKeepFwd(true);
+          setFilesRaw([]);
+        }
+      }
+      setSavedAt(Date.now());
+      if (manual) onDraftSaved?.("임시보관함에 저장했습니다.");
+      return true;
+    } catch (e) {
+      if (manual) onError((e as Error).message);
+      return false;
+    } finally {
+      savingRef.current = false;
+      setSaving(false);
+    }
+  };
+
+  // 자동 저장: 변경이 있으면 20초마다
+  const saveRef = useRef(saveDraft);
+  saveRef.current = saveDraft;
+  useEffect(() => {
+    const t = setInterval(() => void saveRef.current(false), 20_000);
+    return () => clearInterval(t);
+  }, []);
+
+  const send = async () => {
+    if (sending) return;
+    if (!accountId) return onError("보내는 계정을 선택해 주세요.");
+    if (!to.trim()) return onError("받는 사람을 입력해 주세요.");
+    if (!subject.trim() && !window.confirm("제목 없이 보낼까요?")) return;
     setSending(true);
     try {
-      await api.send(fd);
+      await api.send(buildForm(false));
       onSent();
     } catch (e) {
       onError((e as Error).message);
@@ -202,9 +276,25 @@ export default function Composer({
     }
   };
 
-  const discard = () => {
-    const dirty = to || subject || files.length || (editor.current?.innerText.trim().length ?? 0) > 3;
-    if (!dirty || window.confirm("작성 중인 메일을 삭제할까요?")) onClose();
+  const isEmpty = () => !to && !cc && !bcc && !subject && !files.length && (editor.current?.innerText.trim().length ?? 0) <= 3;
+
+  /** 닫기: 바뀐 내용이 있으면 임시보관함에 저장하고 닫음 */
+  const close = async () => {
+    if (version.current !== savedVersion.current && !isEmpty()) {
+      const ok = await saveDraft(false);
+      if (ok) onDraftSaved?.("작성 중인 메일을 임시보관함에 저장했습니다.");
+      else if (!window.confirm("임시 저장에 실패했습니다. 저장하지 않고 닫을까요?")) return;
+    }
+    onClose();
+  };
+
+  /** 삭제: 작성 내용과 저장된 임시본까지 삭제 */
+  const discard = async () => {
+    if (!isEmpty() || draftId) {
+      if (!window.confirm(draftId ? "작성 중인 메일과 임시보관함의 저장본을 삭제할까요?" : "작성 중인 메일을 삭제할까요?")) return;
+    }
+    if (draftId) await api.deleteDraft(draftId).catch(() => {});
+    onClose();
   };
 
   const onKeyDown = (e: React.KeyboardEvent) => {
@@ -212,14 +302,18 @@ export default function Composer({
       e.preventDefault();
       void send();
     }
+    if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "s") {
+      e.preventDefault();
+      void saveDraft(true);
+    }
     if (e.key === "Escape") {
       e.stopPropagation();
-      discard();
+      void close();
     }
   };
 
   const account = accounts.find((a) => a.id === accountId);
-  const fwdFiles = keepFwd ? draft.forwardAttachments ?? [] : [];
+  const fwdFiles = keepFwd && fwdFrom ? carried : [];
 
   return (
     <div
@@ -243,10 +337,12 @@ export default function Composer({
       }}
     >
       <div className="flex h-12 shrink-0 items-center justify-between border-b border-line bg-sand px-4">
-        <span className="text-[14px] font-semibold">{draft.replyToMessageId ? "답장" : draft.forwardAttachmentsFrom ? "전달" : "새 메일"}</span>
+        <span className="text-[14px] font-semibold">
+          {draft.draftId ? "임시 저장된 메일" : draft.replyToMessageId ? "답장" : draft.forwardAttachmentsFrom ? "전달" : "새 메일"}
+        </span>
         <div className="flex items-center">
           <IconButton icon={expanded ? Minimize2 : Maximize2} label={expanded ? "작게 보기" : "크게 보기"} size={16} onClick={() => setExpanded((v) => !v)} />
-          <IconButton icon={X} label="닫기" onClick={discard} />
+          <IconButton icon={X} label="닫기 (임시보관함에 저장)" onClick={() => void close()} />
         </div>
       </div>
 
@@ -316,6 +412,7 @@ export default function Composer({
           contentEditable
           suppressContentEditableWarning
           data-placeholder="내용을 입력하세요"
+          onInput={markDirty}
           className="editor min-h-full text-[14.5px] leading-[1.7] outline-none"
           onPaste={(e) => {
             // 외부에서 붙여넣은 HTML의 스타일/스크립트 오염 방지: 서식 없는 텍스트로
@@ -334,7 +431,10 @@ export default function Composer({
               <Paperclip size={13} strokeWidth={ICON_STROKE} />
               <span className="max-w-[180px] truncate">{f.filename}</span>
               <span className="text-mute">{fileSize(f.size)}</span>
-              <button aria-label="원본 첨부 제외" className="rounded-full p-0.5 text-mute hover:bg-sand-3 hover:text-ink" onClick={() => setKeepFwd(false)}>
+              <button aria-label="원본 첨부 제외" className="rounded-full p-0.5 text-mute hover:bg-sand-3 hover:text-ink" onClick={() => {
+                  markDirty();
+                  setKeepFwd(false);
+                }}>
                 <X size={13} strokeWidth={ICON_STROKE} />
               </button>
             </span>
@@ -365,7 +465,22 @@ export default function Composer({
           {sending ? <Loader2 size={16} strokeWidth={ICON_STROKE} className="animate-spin" /> : <Send size={16} strokeWidth={ICON_STROKE} />}
           {sending ? "보내는 중" : "보내기"}
         </button>
-        <span className="label hidden text-[12px] text-mute sm:inline">⌘/Ctrl + Enter</span>
+        <button
+          onClick={() => void saveDraft(true)}
+          disabled={saving || sending}
+          className="label inline-flex h-10 items-center gap-1.5 rounded-[11px] border border-line px-3.5 text-[13.5px] text-ink-2 transition-colors hover:bg-sand hover:text-ink disabled:opacity-60"
+          title="임시 저장 (⌘/Ctrl + S)"
+        >
+          {saving ? <Loader2 size={15} strokeWidth={ICON_STROKE} className="animate-spin" /> : <Save size={15} strokeWidth={ICON_STROKE} />}
+          임시 저장
+        </button>
+        <span className="label hidden text-[12px] text-mute md:inline">
+          {saving
+            ? "저장 중…"
+            : savedAt
+              ? `${new Intl.DateTimeFormat("ko-KR", { timeZone: TZ, hour: "numeric", minute: "2-digit" }).format(savedAt)}에 저장됨`
+              : "⌘/Ctrl + Enter 보내기"}
+        </span>
         <input
           ref={fileInput}
           type="file"
@@ -379,7 +494,7 @@ export default function Composer({
         />
         <div className="ml-auto flex items-center">
           <IconButton icon={Paperclip} label="파일 첨부" onClick={() => fileInput.current?.click()} />
-          <IconButton icon={Trash2} label="삭제" onClick={discard} />
+          <IconButton icon={Trash2} label="삭제" onClick={() => void discard()} />
         </div>
       </div>
     </div>

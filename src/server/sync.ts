@@ -61,6 +61,7 @@ class AccountWorker {
   private inboxSyncQueued = false;
   private inboxSyncing: Promise<void> | null = null;
   private prefetching = false;
+  private inboxPath = "INBOX";
   state: AccountState = "connecting";
   error?: string;
   lastSync?: number;
@@ -137,7 +138,9 @@ class AccountWorker {
       store.upsertFolders(this.id, list);
       emit({ type: "folders:changed", accountId: this.id });
 
-      await client.mailboxOpen("INBOX");
+      // 서버가 알려준 \Inbox 경로 우선, 없으면 표준 "INBOX"
+      this.inboxPath = list.find((f) => f.specialUse === "\\Inbox")?.path ?? list.find((f) => f.path.toUpperCase() === "INBOX")?.path ?? "INBOX";
+      await client.mailboxOpen(this.inboxPath);
       await this.syncInbox();
       this.retry = 0;
       this.setState("live");
@@ -196,10 +199,10 @@ class AccountWorker {
   private async syncInbox() {
     const client = this.idleClient;
     if (!client?.usable) return;
-    const folder = store.getSpecialFolder(this.id, "\\Inbox") ?? store.getFolderByPath(this.id, "INBOX");
+    const folder = store.getSpecialFolder(this.id, "\\Inbox") ?? store.getFolderByPath(this.id, this.inboxPath);
     if (!folder) return;
     // IDLE 연결은 이미 INBOX가 선택되어 있으므로 잠금만 획득
-    const lock = await client.getMailboxLock("INBOX");
+    const lock = await client.getMailboxLock(this.inboxPath);
     try {
       await this.syncSelected(client, folder, INBOX_LIMIT, true);
     } finally {
@@ -315,6 +318,34 @@ class AccountWorker {
     await this.withFolder(folder.path, (c) => this.syncSelected(c, folder, FOLDER_LIMIT, false));
   }
 
+  /**
+   * 수동 새로고침: 폴더 목록 갱신 + 받은편지함 + 주요 폴더 + (지정 시) 현재 폴더를 즉시 1회 동기화.
+   * 연결이 끊긴 상태면 즉시 재연결한다.
+   */
+  async syncNow(folderId?: number) {
+    if (!this.idleClient?.usable) {
+      this.reconnectNow();
+      return;
+    }
+    this.setState("syncing");
+    try {
+      const c = await this.ops();
+      const list = await c.list({ statusQuery: { messages: true, unseen: true } }).catch(() => c.list());
+      store.upsertFolders(this.id, list);
+      emit({ type: "folders:changed", accountId: this.id });
+      const inbox = store.getSpecialFolder(this.id, "\\Inbox");
+      const targets = new Set<number>();
+      if (inbox) targets.add(inbox.id);
+      if (folderId && store.getFolder(folderId)?.account_id === this.id) targets.add(folderId);
+      for (const f of store.listFolders(this.id)) if (f.specialUse && AUTO_SYNC_SPECIAL.has(f.specialUse) && f.selectable) targets.add(f.id);
+      for (const id of targets) await this.syncFolder(id);
+      this.setState("live");
+    } catch (e) {
+      this.setState(this.idleClient?.usable ? "live" : "error", errMsg(e));
+      throw e;
+    }
+  }
+
   private async pollOtherFolders() {
     if (this.stopped || !this.idleClient?.usable) return;
     const folders = store.listFolders(this.id).filter((f) => f.specialUse && AUTO_SYNC_SPECIAL.has(f.specialUse) && f.selectable);
@@ -381,14 +412,22 @@ class SyncManager {
   start() {
     if (this.started) return;
     this.started = true;
-    for (const row of listAccountRows()) if (row.enabled) this.add(row);
+    // 계정마다 300~500ms 시차를 두고 연결 → 초기 동기화·프리페치 부하 분산
+    let delay = 0;
+    for (const row of listAccountRows()) {
+      if (!row.enabled) continue;
+      this.add(row, delay);
+      delay += 300 + Math.floor(Math.random() * 200);
+    }
   }
 
-  private add(row: AccountRow) {
+  /** 워커는 즉시 등록(API에서 바로 사용 가능)하고, IDLE 연결 시작만 delay 만큼 늦춘다 */
+  private add(row: AccountRow, delay = 0) {
     try {
       const w = new AccountWorker(row, () => this.broadcastStatus());
       this.workers.set(row.id, w);
-      w.start();
+      if (delay > 0) setTimeout(() => this.workers.get(row.id) === w && w.start(), delay);
+      else w.start();
     } catch (e) {
       console.error(`[sync] 계정 ${row.id} 시작 실패:`, errMsg(e));
     }
@@ -430,6 +469,15 @@ class SyncManager {
     this.workers.delete(accountId);
     await old?.stop();
     this.broadcastStatus();
+  }
+
+  /** 수동 새로고침: 지정 계정 또는 전체 계정 */
+  async syncNow(accountId?: number, folderId?: number) {
+    this.start();
+    const targets = accountId ? [this.workers.get(accountId)].filter(Boolean) : [...this.workers.values()];
+    const results = await Promise.allSettled(targets.map((w) => w!.syncNow(folderId)));
+    const failed = results.filter((r): r is PromiseRejectedResult => r.status === "rejected");
+    return { total: targets.length, failed: failed.map((f) => errMsg(f.reason)) };
   }
 
   reconnectAll() {

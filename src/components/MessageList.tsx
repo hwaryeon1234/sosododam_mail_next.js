@@ -1,10 +1,56 @@
 "use client";
 
-import { CornerUpLeft, Inbox, Loader2, MailOpen, Paperclip, Search, Star, Trash2, X } from "lucide-react";
-import { useEffect, useRef } from "react";
+import { Check, CornerUpLeft, FolderInput, Inbox, Loader2, Mail, MailOpen, Minus, Paperclip, Search, ShieldAlert, Star, Trash2, X } from "lucide-react";
+import { useEffect, useRef, useState } from "react";
 import { listDate } from "@/lib/format";
-import type { AccountDTO, MessageSummary } from "@/lib/types";
+import type { AccountDTO, FolderDTO, MessageAction, MessageSummary } from "@/lib/types";
+import { folderIcon, folderLabel } from "./folderIcon";
 import { ColorDot, ICON_STROKE, cx } from "./ui";
+
+/** 일정한 굵기의 선형 체크박스 */
+function CheckBox({
+  state,
+  onClick,
+  label,
+}: {
+  state: "on" | "off" | "mixed";
+  onClick: (e: React.MouseEvent) => void;
+  label: string;
+}) {
+  return (
+    <button
+      type="button"
+      role="checkbox"
+      aria-checked={state === "mixed" ? "mixed" : state === "on"}
+      aria-label={label}
+      onClick={(e) => {
+        e.stopPropagation();
+        onClick(e);
+      }}
+      className={cx(
+        "inline-flex h-[18px] w-[18px] shrink-0 items-center justify-center rounded-[5px] border transition-colors",
+        state === "off" ? "border-[#cfc7bc] bg-paper hover:border-ink-2" : "border-accent bg-accent text-white",
+      )}
+    >
+      {state === "on" && <Check size={13} strokeWidth={2.5} />}
+      {state === "mixed" && <Minus size={13} strokeWidth={2.5} />}
+    </button>
+  );
+}
+
+function BulkBtn({ icon: Icon, label, onClick, disabled, title }: { icon: typeof Mail; label: string; onClick: () => void; disabled?: boolean; title?: string }) {
+  return (
+    <button
+      onClick={onClick}
+      disabled={disabled}
+      title={title ?? label}
+      className="label inline-flex h-8 items-center gap-1.5 rounded-[9px] px-2.5 text-[12.5px] font-medium text-ink-2 transition-colors hover:bg-sand-2 hover:text-ink disabled:opacity-40 disabled:hover:bg-transparent"
+    >
+      <Icon size={15} strokeWidth={ICON_STROKE} />
+      {label}
+    </button>
+  );
+}
 
 export type ListFilter = "all" | "unread" | "flagged" | "attachments";
 
@@ -37,6 +83,11 @@ export default function MessageList({
   onDelete,
   onToggleSeen,
   searchRef,
+  folders,
+  checked,
+  onToggleCheck,
+  onCheckAll,
+  onBulk,
 }: {
   title: string;
   subtitle?: string;
@@ -59,7 +110,21 @@ export default function MessageList({
   onDelete: (m: MessageSummary) => void;
   onToggleSeen: (m: MessageSummary) => void;
   searchRef: React.RefObject<HTMLInputElement | null>;
+  folders: FolderDTO[];
+  checked: Set<number>;
+  onToggleCheck: (m: MessageSummary, shift: boolean) => void;
+  onCheckAll: (all: boolean) => void;
+  onBulk: (action: MessageAction, targetFolderId?: number) => void;
 }) {
+  const [moveOpen, setMoveOpen] = useState(false);
+  const selecting = checked.size > 0;
+  const allState: "on" | "off" | "mixed" = !selecting ? "off" : items.length > 0 && items.every((m) => checked.has(m.id)) ? "on" : "mixed";
+  const checkedItems = items.filter((m) => checked.has(m.id));
+  const checkedAccounts = new Set(checkedItems.map((m) => m.accountId));
+  const sameAccount = checkedAccounts.size === 1 ? [...checkedAccounts][0] : null;
+  const checkedFolders = new Set(checkedItems.map((m) => m.folderId));
+  const moveTargets = sameAccount ? folders.filter((f) => f.accountId === sameAccount && f.selectable && !(checkedFolders.size === 1 && checkedFolders.has(f.id))) : [];
+  const allSeen = checkedItems.length > 0 && checkedItems.every((m) => m.seen);
   const sentinel = useRef<HTMLDivElement>(null);
   const listRef = useRef<HTMLDivElement>(null);
 
@@ -113,7 +178,63 @@ export default function MessageList({
             </button>
           )}
         </div>
-        <div className="mt-3 flex items-center gap-1.5 overflow-x-auto">
+        {selecting ? (
+          <div className="relative mt-3 flex h-9 items-center gap-0.5 rounded-[12px] bg-sand px-1.5">
+            <span className="px-1">
+              <CheckBox state={allState} label="전체 선택" onClick={() => onCheckAll(allState !== "on")} />
+            </span>
+            <span className="label mr-1 text-[12.5px] font-semibold tabular-nums">{checked.size}개 선택</span>
+            <BulkBtn icon={allSeen ? Mail : MailOpen} label={allSeen ? "안읽음" : "읽음"} onClick={() => onBulk(allSeen ? "unseen" : "seen")} />
+            <BulkBtn icon={Trash2} label="삭제" onClick={() => onBulk("delete")} />
+            <BulkBtn icon={ShieldAlert} label="스팸" onClick={() => onBulk("spam")} />
+            <div className="relative">
+              <BulkBtn
+                icon={FolderInput}
+                label="이동"
+                disabled={!sameAccount}
+                title={sameAccount ? "폴더 이동" : "같은 계정의 메일만 한 번에 이동할 수 있습니다"}
+                onClick={() => setMoveOpen((v) => !v)}
+              />
+              {moveOpen && sameAccount && (
+                <>
+                  <div className="fixed inset-0 z-30" onClick={() => setMoveOpen(false)} />
+                  <div className="scroll-thin absolute top-9 left-0 z-40 max-h-[340px] w-[230px] overflow-y-auto rounded-[14px] border border-line bg-paper p-1.5 shadow-pop">
+                    <div className="label px-2.5 py-1.5 text-[12px] font-semibold text-mute">이동할 폴더</div>
+                    {moveTargets.map((f) => {
+                      const Icon = folderIcon(f.specialUse);
+                      return (
+                        <button
+                          key={f.id}
+                          title={f.path}
+                          onClick={() => {
+                            setMoveOpen(false);
+                            onBulk("move", f.id);
+                          }}
+                          className="flex h-9 w-full items-center gap-2.5 rounded-[10px] px-2.5 text-left text-[13.5px] text-ink-2 hover:bg-sand-2 hover:text-ink"
+                        >
+                          <Icon size={15} strokeWidth={ICON_STROKE} className="shrink-0" />
+                          <span className="truncate">{folderLabel(f)}</span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                </>
+              )}
+            </div>
+            <button
+              onClick={() => onCheckAll(false)}
+              aria-label="선택 해제"
+              title="선택 해제 (Esc)"
+              className="ml-auto inline-flex h-7 w-7 items-center justify-center rounded-[8px] text-mute hover:bg-sand-2 hover:text-ink"
+            >
+              <X size={15} strokeWidth={ICON_STROKE} />
+            </button>
+          </div>
+        ) : (
+          <div className="mt-3 flex items-center gap-1.5 overflow-x-auto">
+            <span className="pr-1 pl-[7px]">
+              <CheckBox state="off" label="전체 선택" onClick={() => onCheckAll(true)} />
+            </span>
           {FILTERS.map((f) => (
             <button
               key={f.key}
@@ -141,13 +262,15 @@ export default function MessageList({
               ))}
             </select>
           )}
-        </div>
+          </div>
+        )}
       </div>
 
       <div ref={listRef} className="scroll-thin min-h-0 flex-1 overflow-y-auto px-2.5 pb-3">
         {items.map((m) => {
           const acc = accounts.get(m.accountId);
           const selected = m.id === selectedId;
+          const isChecked = checked.has(m.id);
           return (
             <div
               key={m.id}
@@ -157,10 +280,11 @@ export default function MessageList({
               onClick={() => onSelect(m)}
               className={cx(
                 "group relative mb-0.5 cursor-default rounded-[12px] px-3.5 py-3 transition-colors",
-                selected ? "bg-sand-3" : "hover:bg-sand",
+                selected ? "bg-sand-3" : isChecked ? "bg-[#f6f1ea]" : "hover:bg-sand",
               )}
             >
               <div className="flex items-center gap-2">
+                <CheckBox state={isChecked ? "on" : "off"} label="메일 선택" onClick={(e) => onToggleCheck(m, e.shiftKey)} />
                 <span className="flex w-2 shrink-0 justify-center">
                   {!m.seen && <span className="h-2 w-2 rounded-full bg-[#3a73d6]" aria-label="안읽음" />}
                 </span>
@@ -169,7 +293,7 @@ export default function MessageList({
                 </span>
                 <span className="badge shrink-0 text-[12px] text-mute tabular-nums group-hover:invisible">{listDate(m.date)}</span>
               </div>
-              <div className="mt-0.5 flex items-center gap-2 pl-4">
+              <div className="mt-0.5 flex items-center gap-2 pl-[44px]">
                 <span className={cx("min-w-0 flex-1 truncate text-[13.5px]", m.seen ? "text-ink-2" : "font-medium text-ink")}>
                   {m.subject || "(제목 없음)"}
                 </span>
@@ -179,7 +303,7 @@ export default function MessageList({
                   {m.flagged && <Star size={13} strokeWidth={ICON_STROKE} className="fill-star text-star" aria-label="별표" />}
                 </span>
               </div>
-              <div className="mt-1 flex items-center gap-2 pl-4">
+              <div className="mt-1 flex items-center gap-2 pl-[44px]">
                 <span className="line-clamp-1 min-w-0 flex-1 text-[12.5px] leading-relaxed text-mute">{m.snippet || "\u00a0"}</span>
                 {acc && (
                   <span className="badge flex shrink-0 items-center gap-1 text-[11.5px] text-mute" title={acc.email}>

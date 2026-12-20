@@ -1,6 +1,6 @@
 "use client";
 
-import { ChevronRight, CircleDot, Inbox, PenSquare, Settings2, Star, UserPlus } from "lucide-react";
+import { ChevronDown, ChevronRight, CircleDot, Inbox, LogOut, PenSquare, Settings2, Star, UserPlus } from "lucide-react";
 import { useEffect, useState } from "react";
 import type { AccountDTO, AccountStatus, FolderDTO } from "@/lib/types";
 import { folderIcon, folderLabel } from "./folderIcon";
@@ -14,6 +14,25 @@ function Count({ n, strong }: { n: number; strong?: boolean }) {
     </span>
   );
 }
+
+/** 계정 이름 옆 안읽음 배지 */
+function UnreadPill({ n, active }: { n: number; active?: boolean }) {
+  if (!n) return null;
+  return (
+    <span
+      className={cx(
+        "badge ml-auto inline-flex h-[20px] min-w-[22px] shrink-0 items-center justify-center rounded-full px-1.5 text-[11.5px] font-semibold tabular-nums",
+        active ? "bg-accent text-white" : "bg-sand-3 text-ink",
+      )}
+      aria-label={`안 읽은 메일 ${n}통`}
+    >
+      {n > 999 ? "999+" : n.toLocaleString()}
+    </span>
+  );
+}
+
+/** 계정 아래에 항상 보여 줄 핵심 폴더 (순서 고정) */
+const CORE_FOLDERS = ["\\Inbox", "\\Sent", "\\Drafts", "\\Junk", "\\Trash"] as const;
 
 function Row({
   active,
@@ -53,6 +72,7 @@ export default function Sidebar({
   onCompose,
   onManage,
   onAddAccount,
+  onLogout,
 }: {
   accounts: AccountDTO[];
   folders: FolderDTO[];
@@ -63,13 +83,21 @@ export default function Sidebar({
   onCompose: () => void;
   onManage: () => void;
   onAddAccount: () => void;
+  onLogout?: () => void;
 }) {
   const [expanded, setExpanded] = useState<Record<number, boolean>>({});
+  const [moreOpen, setMoreOpen] = useState<Record<number, boolean>>({});
   useEffect(() => {
     try {
       setExpanded(JSON.parse(localStorage.getItem("sidebar.expanded") || "{}"));
+      setMoreOpen(JSON.parse(localStorage.getItem("sidebar.moreFolders") || "{}"));
     } catch {}
   }, []);
+  const toggleMore = (id: number) => {
+    const next = { ...moreOpen, [id]: !moreOpen[id] };
+    setMoreOpen(next);
+    localStorage.setItem("sidebar.moreFolders", JSON.stringify(next));
+  };
   const toggle = (id: number) => {
     const next = { ...expanded, [id]: !expanded[id] };
     setExpanded(next);
@@ -154,32 +182,57 @@ export default function Sidebar({
                   <span className={cx("truncate text-[13.5px]", scope === `account:${a.id}` ? "font-medium text-ink" : "text-ink-2")}>
                     {a.name}
                   </span>
-                  <Count n={inbox?.unread ?? a.unread} />
+                  <UnreadPill n={inbox?.unread ?? a.unread} active={scope === `account:${a.id}`} />
                 </button>
               </div>
               {isOpen && (
                 <div className="mt-0.5 mb-1.5">
                   {accFolders.length === 0 && <div className="py-1.5 pl-10 text-[12.5px] text-mute">폴더를 불러오는 중…</div>}
-                  {accFolders
-                    .filter((f) => f.selectable)
-                    .map((f) => {
+                  {(() => {
+                    const selectable = accFolders.filter((f) => f.selectable);
+                    const core = CORE_FOLDERS.map((su) => selectable.find((f) => f.specialUse === su)).filter((f): f is FolderDTO => !!f);
+                    const coreIds = new Set(core.map((f) => f.id));
+                    const rest = selectable.filter((f) => !coreIds.has(f.id));
+                    // 더보기 안의 폴더를 보고 있으면 자동으로 펼침
+                    const showMore = !!moreOpen[a.id] || rest.some((f) => scope === `folder:${f.id}`);
+                    const restUnread = rest.reduce((n, f) => n + (f.specialUse === "\\Trash" ? 0 : f.unread), 0);
+                    const renderFolder = (f: FolderDTO, extraIndent = 0) => {
                       const Icon = folderIcon(f.specialUse);
                       const depth = f.delimiter && !f.specialUse ? f.path.split(f.delimiter).length - 1 : 0;
-                      const label = folderLabel(f);
                       return (
                         <Row
                           key={f.id}
                           active={scope === `folder:${f.id}`}
                           onClick={() => onScope(`folder:${f.id}`)}
-                          indent={1.4 + Math.min(depth, 4)}
+                          indent={1.4 + extraIndent + Math.min(depth, 3) * 0.8}
                           title={f.path}
                         >
                           <Icon size={15} strokeWidth={ICON_STROKE} className="shrink-0" />
-                          <span className="truncate">{label}</span>
-                          <Count n={f.specialUse === "\\Sent" || f.specialUse === "\\Trash" ? 0 : f.unread} />
+                          <span className="truncate">{folderLabel(f)}</span>
+                          <Count n={f.specialUse === "\\Sent" || f.specialUse === "\\Trash" || f.specialUse === "\\Drafts" ? 0 : f.unread} />
                         </Row>
                       );
-                    })}
+                    };
+                    return (
+                      <>
+                        {core.map((f) => renderFolder(f))}
+                        {rest.length > 0 && (
+                          <button
+                            onClick={() => toggleMore(a.id)}
+                            aria-expanded={showMore}
+                            className="label flex h-[30px] w-full items-center gap-2 rounded-[10px] pr-2.5 text-left text-[12.5px] text-mute transition-colors hover:bg-sand-2 hover:text-ink"
+                            style={{ paddingLeft: 10 + 1.4 * 14 }}
+                          >
+                            {showMore ? <ChevronDown size={14} strokeWidth={ICON_STROKE} /> : <ChevronRight size={14} strokeWidth={ICON_STROKE} />}
+                            {showMore ? "폴더 접기" : "폴더 더보기"}
+                            <span className="text-[11.5px]">{rest.length}</span>
+                            {!showMore && <Count n={restUnread} />}
+                          </button>
+                        )}
+                        {showMore && rest.map((f) => renderFolder(f, 0.6))}
+                      </>
+                    );
+                  })()}
                 </div>
               )}
             </div>
@@ -195,6 +248,15 @@ export default function Sidebar({
           <Settings2 size={17} strokeWidth={ICON_STROKE} />
           계정 관리
         </button>
+        {onLogout && (
+          <button
+            onClick={onLogout}
+            className="label mt-0.5 flex h-9 w-full items-center gap-2.5 rounded-[10px] px-2.5 text-[13.5px] text-ink-2 hover:bg-sand-2 hover:text-ink"
+          >
+            <LogOut size={17} strokeWidth={ICON_STROKE} />
+            로그아웃
+          </button>
+        )}
       </div>
     </aside>
   );

@@ -1,9 +1,13 @@
 import type { Address } from "./types";
 
-const timeFmt = new Intl.DateTimeFormat("ko-KR", { hour: "numeric", minute: "2-digit" });
-const dayFmt = new Intl.DateTimeFormat("ko-KR", { month: "long", day: "numeric" });
-const fullFmt = new Intl.DateTimeFormat("ko-KR", { year: "numeric", month: "numeric", day: "numeric" });
+/** 모든 시각은 한국 시간(Asia/Seoul)으로 표시 (브라우저·서버 TZ와 무관) */
+export const TZ = "Asia/Seoul";
+
+const timeFmt = new Intl.DateTimeFormat("ko-KR", { timeZone: TZ, hour: "numeric", minute: "2-digit" });
+const dayFmt = new Intl.DateTimeFormat("ko-KR", { timeZone: TZ, month: "long", day: "numeric" });
+const fullFmt = new Intl.DateTimeFormat("ko-KR", { timeZone: TZ, year: "numeric", month: "numeric", day: "numeric" });
 const longFmt = new Intl.DateTimeFormat("ko-KR", {
+  timeZone: TZ,
   year: "numeric",
   month: "long",
   day: "numeric",
@@ -11,20 +15,25 @@ const longFmt = new Intl.DateTimeFormat("ko-KR", {
   hour: "numeric",
   minute: "2-digit",
 });
+const ymdFmt = new Intl.DateTimeFormat("en-CA", { timeZone: TZ, year: "numeric", month: "2-digit", day: "2-digit" });
 
-/** 목록용 날짜: 오늘=시간, 어제=어제, 올해=월일, 이전=연.월.일 */
+/** 한국 시간 기준 'YYYY-MM-DD' */
+function seoulYmd(ms: number): string {
+  return ymdFmt.format(new Date(ms));
+}
+
+/** 목록용 날짜 (한국 시간 기준): 오늘=시간, 어제=어제, 올해=월일, 이전=연.월.일 */
 export function listDate(ts: number): string {
-  const d = new Date(ts);
-  const now = new Date();
-  const startToday = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime();
-  if (ts >= startToday) return timeFmt.format(d);
-  if (ts >= startToday - 86_400_000) return "어제";
-  if (d.getFullYear() === now.getFullYear()) return dayFmt.format(d);
-  return fullFmt.format(d);
+  const now = Date.now();
+  const d = seoulYmd(ts);
+  if (d === seoulYmd(now)) return timeFmt.format(ts);
+  if (d === seoulYmd(now - 86_400_000)) return "어제";
+  if (d.slice(0, 4) === seoulYmd(now).slice(0, 4)) return dayFmt.format(ts);
+  return fullFmt.format(ts);
 }
 
 export function longDate(ts: number): string {
-  return longFmt.format(new Date(ts));
+  return longFmt.format(ts);
 }
 
 export function displayName(a?: Address | { name?: string; address?: string }): string {

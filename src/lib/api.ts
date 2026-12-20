@@ -6,6 +6,11 @@ async function req<T>(url: string, init?: RequestInit): Promise<T> {
     headers: init?.body && !(init.body instanceof FormData) ? { "Content-Type": "application/json", ...init?.headers } : init?.headers,
   });
   const data = await res.json().catch(() => ({}));
+  if (res.status === 401 && (data as { code?: string }).code === "unauthorized") {
+    // 세션 만료 → 로그인 화면으로
+    window.location.href = `/login?next=${encodeURIComponent(location.pathname + location.search)}`;
+    throw new Error("로그인이 필요합니다.");
+  }
   if (!res.ok) throw new Error((data as { error?: string }).error || `요청 실패 (${res.status})`);
   return data as T;
 }
@@ -29,6 +34,11 @@ export const api = {
   send: (fd: FormData) => req("/api/send", { method: "POST", body: fd }),
   status: () => req<AccountStatus[]>("/api/status"),
   reconnect: () => req("/api/status", { method: "POST" }),
+  syncNow: (accountId?: number, folderId?: number) =>
+    req<{ total: number; failed: string[] }>("/api/sync", { method: "POST", body: JSON.stringify({ accountId, folderId }) }),
+  saveDraft: (fd: FormData) => req<{ draftId: number | null }>("/api/drafts", { method: "POST", body: fd }),
+  deleteDraft: (id: number) => req(`/api/drafts?id=${id}`, { method: "DELETE" }),
+  logout: () => req("/api/auth/logout", { method: "POST" }),
 };
 
 export function attachmentUrl(messageId: number, attId: number, inline = false) {

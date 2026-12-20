@@ -64,7 +64,9 @@ function migrate(db: Database.Database) {
       to_json TEXT NOT NULL DEFAULT '[]',
       cc_json TEXT NOT NULL DEFAULT '[]',
       reply_to_json TEXT NOT NULL DEFAULT '[]',
-      date INTEGER NOT NULL,
+      bcc_json TEXT NOT NULL DEFAULT '[]',
+      date_ms INTEGER NOT NULL,          -- 정규화된 메일 시각 (UTC epoch ms)
+      internal_date_ms INTEGER,          -- 서버 수신 시각 (IMAP INTERNALDATE, UTC epoch ms)
       size INTEGER NOT NULL DEFAULT 0,
       seen INTEGER NOT NULL DEFAULT 0,
       flagged INTEGER NOT NULL DEFAULT 0,
@@ -76,9 +78,6 @@ function migrate(db: Database.Database) {
       text TEXT,
       UNIQUE(folder_id, uid)
     );
-    CREATE INDEX IF NOT EXISTS idx_messages_folder_date ON messages(folder_id, date DESC);
-    CREATE INDEX IF NOT EXISTS idx_messages_account_date ON messages(account_id, date DESC);
-    CREATE INDEX IF NOT EXISTS idx_messages_date ON messages(date DESC);
 
     CREATE TABLE IF NOT EXISTS attachments (
       id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -101,6 +100,29 @@ function migrate(db: Database.Database) {
     CREATE TRIGGER IF NOT EXISTS messages_ad AFTER DELETE ON messages BEGIN
       DELETE FROM messages_fts WHERE rowid = old.id;
     END;
+  `);
+
+  // v1 → v2: date(파싱 실패 시 동기화 시각이 들어가던 값) → date_ms 정규화.
+  // 기존 값은 신뢰할 수 없으므로 메일 캐시를 비우고 서버에서 다시 받는다 (계정·폴더 설정은 유지).
+  const cols = (db.prepare(`PRAGMA table_info(messages)`).all() as { name: string }[]).map((c) => c.name);
+  if (cols.includes("date") && !cols.includes("date_ms")) {
+    db.transaction(() => {
+      db.exec(`
+        DROP INDEX IF EXISTS idx_messages_folder_date;
+        DROP INDEX IF EXISTS idx_messages_account_date;
+        DROP INDEX IF EXISTS idx_messages_date;
+        DELETE FROM messages;
+        ALTER TABLE messages RENAME COLUMN date TO date_ms;
+        ALTER TABLE messages ADD COLUMN internal_date_ms INTEGER;
+        ALTER TABLE messages ADD COLUMN bcc_json TEXT NOT NULL DEFAULT '[]';
+        UPDATE folders SET uidvalidity = NULL, last_sync = 0;
+      `);
+    })();
+  }
+  db.exec(`
+    CREATE INDEX IF NOT EXISTS idx_messages_folder_date ON messages(folder_id, date_ms DESC, uid DESC);
+    CREATE INDEX IF NOT EXISTS idx_messages_account_date ON messages(account_id, date_ms DESC, uid DESC);
+    CREATE INDEX IF NOT EXISTS idx_messages_date ON messages(date_ms DESC, uid DESC);
   `);
 }
 

@@ -16,7 +16,8 @@ export async function GET(req: Request, ctx: { params: Promise<{ id: string; att
     headers: {
       "Content-Type": inline ? att.content_type : att.content_type || "application/octet-stream",
       "Content-Disposition": `${inline ? "inline" : "attachment"}; filename*=UTF-8''${filename}`,
-      "Content-Security-Policy": "default-src 'none'; sandbox",
+      // PDF는 브라우저 내장 뷰어가 sandbox CSP에서 동작하지 않으므로 스크립트만 차단
+      "Content-Security-Policy": inline && /pdf/i.test(att.content_type) ? "script-src 'none'" : "default-src 'none'; style-src 'unsafe-inline'; sandbox",
       "X-Content-Type-Options": "nosniff",
       "Cache-Control": "private, max-age=31536000, immutable",
     },
