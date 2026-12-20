@@ -1,0 +1,387 @@
+"use client";
+
+import {
+  Bold,
+  Italic,
+  Link2,
+  List,
+  ListOrdered,
+  Loader2,
+  Maximize2,
+  Minimize2,
+  Paperclip,
+  Quote,
+  RemoveFormatting,
+  Send,
+  Trash2,
+  Underline,
+  X,
+} from "lucide-react";
+import { useEffect, useRef, useState } from "react";
+import { api } from "@/lib/api";
+import { signatureHtml, type ComposeDraft } from "@/lib/compose";
+import { fileSize, formatAddress } from "@/lib/format";
+import type { AccountDTO, Address } from "@/lib/types";
+import { ColorDot, ICON_STROKE, IconButton, cx } from "./ui";
+
+/** 쉼표로 구분된 주소 입력 + 마지막 토큰 자동완성 */
+function AddressInput({
+  value,
+  onChange,
+  placeholder,
+  autoFocus,
+}: {
+  value: string;
+  onChange: (v: string) => void;
+  placeholder?: string;
+  autoFocus?: boolean;
+}) {
+  const [suggest, setSuggest] = useState<Address[]>([]);
+  const [active, setActive] = useState(0);
+  const timer = useRef<ReturnType<typeof setTimeout>>(undefined);
+
+  const lastToken = value.split(",").pop()?.trim() ?? "";
+  useEffect(() => {
+    clearTimeout(timer.current);
+    if (lastToken.length < 1) {
+      setSuggest([]);
+      return;
+    }
+    timer.current = setTimeout(async () => {
+      const res = await fetch(`/api/contacts?q=${encodeURIComponent(lastToken)}`).then((r) => r.json()).catch(() => []);
+      setSuggest(Array.isArray(res) ? res : []);
+      setActive(0);
+    }, 150);
+  }, [lastToken]);
+
+  const pick = (a: Address) => {
+    const parts = value.split(",");
+    parts[parts.length - 1] = " " + formatAddress(a);
+    onChange(parts.join(",").replace(/^\s+/, "") + ", ");
+    setSuggest([]);
+  };
+
+  return (
+    <div className="relative min-w-0 flex-1">
+      <input
+        value={value}
+        autoFocus={autoFocus}
+        onChange={(e) => onChange(e.target.value)}
+        onBlur={() => setTimeout(() => setSuggest([]), 150)}
+        onKeyDown={(e) => {
+          if (!suggest.length) return;
+          if (e.key === "ArrowDown") {
+            e.preventDefault();
+            setActive((i) => Math.min(i + 1, suggest.length - 1));
+          } else if (e.key === "ArrowUp") {
+            e.preventDefault();
+            setActive((i) => Math.max(i - 1, 0));
+          } else if (e.key === "Enter" || e.key === "Tab") {
+            e.preventDefault();
+            pick(suggest[active]);
+          } else if (e.key === "Escape") setSuggest([]);
+        }}
+        placeholder={placeholder}
+        className="h-10 w-full bg-transparent text-[14px] outline-none placeholder:text-mute"
+      />
+      {suggest.length > 0 && (
+        <div className="absolute top-10 left-0 z-10 w-full max-w-[420px] rounded-[12px] border border-line bg-paper p-1 shadow-pop">
+          {suggest.map((s, i) => (
+            <button
+              key={s.address}
+              onMouseDown={(e) => {
+                e.preventDefault();
+                pick(s);
+              }}
+              className={cx("flex w-full flex-col rounded-[9px] px-3 py-1.5 text-left", i === active ? "bg-sand-2" : "hover:bg-sand")}
+            >
+              <span className="truncate text-[13.5px]">{s.name || s.address}</span>
+              {s.name && <span className="truncate text-[12px] text-mute">{s.address}</span>}
+            </button>
+          ))}
+        </div>
+      )}
+    </div>
+  );
+}
+
+export default function Composer({
+  draft,
+  accounts,
+  onClose,
+  onSent,
+  onError,
+}: {
+  draft: ComposeDraft;
+  accounts: AccountDTO[];
+  onClose: () => void;
+  onSent: () => void;
+  onError: (msg: string) => void;
+}) {
+  const [accountId, setAccountId] = useState<number | null>(draft.accountId ?? accounts[0]?.id ?? null);
+  const [to, setTo] = useState(draft.to);
+  const [cc, setCc] = useState(draft.cc);
+  const [bcc, setBcc] = useState(draft.bcc);
+  const [showCc, setShowCc] = useState(!!(draft.cc || draft.bcc));
+  const [subject, setSubject] = useState(draft.subject);
+  const [files, setFiles] = useState<File[]>([]);
+  const [keepFwd, setKeepFwd] = useState(true);
+  const [sending, setSending] = useState(false);
+  const [expanded, setExpanded] = useState(false);
+  const editor = useRef<HTMLDivElement>(null);
+  const fileInput = useRef<HTMLInputElement>(null);
+  const [dragOver, setDragOver] = useState(false);
+
+  useEffect(() => {
+    if (editor.current) {
+      editor.current.innerHTML = draft.bodyHtml;
+      if (draft.to) {
+        editor.current.focus();
+        const sel = window.getSelection();
+        sel?.collapse(editor.current, 0);
+      }
+    }
+  }, [draft]);
+
+  // 보내는 계정을 바꾸면 서명 교체
+  const changeAccount = (id: number) => {
+    setAccountId(id);
+    const el = editor.current;
+    if (!el) return;
+    const acc = accounts.find((a) => a.id === id);
+    const old = el.querySelector("[data-signature]");
+    const html = signatureHtml(acc);
+    if (old) {
+      if (html) old.outerHTML = html;
+      else old.remove();
+    } else if (html) {
+      const first = el.firstElementChild;
+      if (first) first.insertAdjacentHTML("afterend", html);
+      else el.insertAdjacentHTML("beforeend", html);
+    }
+  };
+
+  const exec = (cmd: string, value?: string) => {
+    editor.current?.focus();
+    document.execCommand(cmd, false, value);
+  };
+
+  const addLink = () => {
+    const url = window.prompt("링크 주소를 입력하세요", "https://");
+    if (url && /^(https?:|mailto:)/i.test(url)) exec("createLink", url);
+  };
+
+  const send = async () => {
+    if (sending) return;
+    if (!accountId) return onError("보내는 계정을 선택해 주세요.");
+    if (!to.trim()) return onError("받는 사람을 입력해 주세요.");
+    if (!subject.trim() && !window.confirm("제목 없이 보낼까요?")) return;
+    const el = editor.current!;
+    const html = `<div style="font-family:-apple-system,'Apple SD Gothic Neo','Pretendard',sans-serif;font-size:14px;line-height:1.6;">${el.innerHTML}</div>`;
+    const fd = new FormData();
+    fd.set("accountId", String(accountId));
+    fd.set("to", to.replace(/,\s*$/, ""));
+    fd.set("cc", cc.replace(/,\s*$/, ""));
+    fd.set("bcc", bcc.replace(/,\s*$/, ""));
+    fd.set("subject", subject);
+    fd.set("html", html);
+    fd.set("text", el.innerText);
+    if (draft.inReplyTo) fd.set("inReplyTo", draft.inReplyTo);
+    if (draft.references) fd.set("references", draft.references);
+    if (draft.replyToMessageId) fd.set("replyToMessageId", String(draft.replyToMessageId));
+    if (draft.forwardAttachmentsFrom && keepFwd) fd.set("forwardAttachmentsFrom", String(draft.forwardAttachmentsFrom));
+    files.forEach((f) => fd.append("files", f));
+    setSending(true);
+    try {
+      await api.send(fd);
+      onSent();
+    } catch (e) {
+      onError((e as Error).message);
+    } finally {
+      setSending(false);
+    }
+  };
+
+  const discard = () => {
+    const dirty = to || subject || files.length || (editor.current?.innerText.trim().length ?? 0) > 3;
+    if (!dirty || window.confirm("작성 중인 메일을 삭제할까요?")) onClose();
+  };
+
+  const onKeyDown = (e: React.KeyboardEvent) => {
+    if ((e.metaKey || e.ctrlKey) && e.key === "Enter") {
+      e.preventDefault();
+      void send();
+    }
+    if (e.key === "Escape") {
+      e.stopPropagation();
+      discard();
+    }
+  };
+
+  const account = accounts.find((a) => a.id === accountId);
+  const fwdFiles = keepFwd ? draft.forwardAttachments ?? [] : [];
+
+  return (
+    <div
+      className={cx(
+        "fixed z-50 flex flex-col overflow-hidden rounded-[18px] border border-line bg-paper shadow-pop",
+        expanded ? "inset-6 lg:inset-x-[10%]" : "right-6 bottom-6 h-[min(680px,calc(100vh-48px))] w-[min(680px,calc(100vw-48px))]",
+        dragOver && "ring-2 ring-[#cfc6ba]",
+      )}
+      role="dialog"
+      aria-label="새 메일"
+      onKeyDown={onKeyDown}
+      onDragOver={(e) => {
+        e.preventDefault();
+        setDragOver(true);
+      }}
+      onDragLeave={() => setDragOver(false)}
+      onDrop={(e) => {
+        e.preventDefault();
+        setDragOver(false);
+        if (e.dataTransfer.files.length) setFiles((f) => [...f, ...Array.from(e.dataTransfer.files)]);
+      }}
+    >
+      <div className="flex h-12 shrink-0 items-center justify-between border-b border-line bg-sand px-4">
+        <span className="text-[14px] font-semibold">{draft.replyToMessageId ? "답장" : draft.forwardAttachmentsFrom ? "전달" : "새 메일"}</span>
+        <div className="flex items-center">
+          <IconButton icon={expanded ? Minimize2 : Maximize2} label={expanded ? "작게 보기" : "크게 보기"} size={16} onClick={() => setExpanded((v) => !v)} />
+          <IconButton icon={X} label="닫기" onClick={discard} />
+        </div>
+      </div>
+
+      <div className="shrink-0 px-5">
+        <div className="flex items-center gap-3 border-b border-line">
+          <span className="label w-[68px] text-[13px] text-mute">보내는 계정</span>
+          <div className="flex min-w-0 flex-1 items-center gap-2">
+            {account && <ColorDot color={account.color} size={9} />}
+            <select
+              value={accountId ?? ""}
+              onChange={(e) => changeAccount(Number(e.target.value))}
+              className="h-10 min-w-0 flex-1 bg-transparent text-[14px] outline-none"
+            >
+              {accounts.map((a) => (
+                <option key={a.id} value={a.id}>
+                  {a.name} &lt;{a.email}&gt;
+                </option>
+              ))}
+            </select>
+          </div>
+        </div>
+        <div className="flex items-center gap-3 border-b border-line">
+          <span className="label w-[68px] text-[13px] text-mute">받는 사람</span>
+          <AddressInput value={to} onChange={setTo} autoFocus={!draft.to} />
+          {!showCc && (
+            <button className="label text-[12.5px] text-mute hover:text-ink" onClick={() => setShowCc(true)}>
+              참조/숨은참조
+            </button>
+          )}
+        </div>
+        {showCc && (
+          <>
+            <div className="flex items-center gap-3 border-b border-line">
+              <span className="label w-[68px] text-[13px] text-mute">참조</span>
+              <AddressInput value={cc} onChange={setCc} />
+            </div>
+            <div className="flex items-center gap-3 border-b border-line">
+              <span className="label w-[68px] text-[13px] text-mute">숨은참조</span>
+              <AddressInput value={bcc} onChange={setBcc} />
+            </div>
+          </>
+        )}
+        <div className="flex items-center gap-3 border-b border-line">
+          <span className="label w-[68px] text-[13px] text-mute">제목</span>
+          <input
+            value={subject}
+            onChange={(e) => setSubject(e.target.value)}
+            className="h-10 min-w-0 flex-1 bg-transparent text-[14px] font-medium outline-none"
+          />
+        </div>
+        <div className="flex items-center gap-0.5 py-1.5">
+          <IconButton icon={Bold} label="굵게" size={16} onMouseDown={(e) => e.preventDefault()} onClick={() => exec("bold")} />
+          <IconButton icon={Italic} label="기울임" size={16} onMouseDown={(e) => e.preventDefault()} onClick={() => exec("italic")} />
+          <IconButton icon={Underline} label="밑줄" size={16} onMouseDown={(e) => e.preventDefault()} onClick={() => exec("underline")} />
+          <span className="mx-1 h-4 w-px bg-line" />
+          <IconButton icon={List} label="글머리 기호" size={16} onMouseDown={(e) => e.preventDefault()} onClick={() => exec("insertUnorderedList")} />
+          <IconButton icon={ListOrdered} label="번호 목록" size={16} onMouseDown={(e) => e.preventDefault()} onClick={() => exec("insertOrderedList")} />
+          <IconButton icon={Quote} label="인용" size={16} onMouseDown={(e) => e.preventDefault()} onClick={() => exec("formatBlock", "blockquote")} />
+          <IconButton icon={Link2} label="링크" size={16} onMouseDown={(e) => e.preventDefault()} onClick={addLink} />
+          <IconButton icon={RemoveFormatting} label="서식 지우기" size={16} onMouseDown={(e) => e.preventDefault()} onClick={() => exec("removeFormat")} />
+        </div>
+      </div>
+
+      <div className="scroll-thin min-h-0 flex-1 overflow-y-auto px-5 pb-4">
+        <div
+          ref={editor}
+          contentEditable
+          suppressContentEditableWarning
+          data-placeholder="내용을 입력하세요"
+          className="editor min-h-full text-[14.5px] leading-[1.7] outline-none"
+          onPaste={(e) => {
+            // 외부에서 붙여넣은 HTML의 스타일/스크립트 오염 방지: 서식 없는 텍스트로
+            if (e.clipboardData.types.includes("text/html")) {
+              e.preventDefault();
+              document.execCommand("insertText", false, e.clipboardData.getData("text/plain"));
+            }
+          }}
+        />
+      </div>
+
+      {(files.length > 0 || fwdFiles.length > 0) && (
+        <div className="flex shrink-0 flex-wrap gap-1.5 border-t border-line px-5 py-2.5">
+          {fwdFiles.map((f) => (
+            <span key={`fwd-${f.id}`} className="badge inline-flex items-center gap-1.5 rounded-full bg-sand py-1 pr-1.5 pl-3 text-[12.5px]">
+              <Paperclip size={13} strokeWidth={ICON_STROKE} />
+              <span className="max-w-[180px] truncate">{f.filename}</span>
+              <span className="text-mute">{fileSize(f.size)}</span>
+              <button aria-label="원본 첨부 제외" className="rounded-full p-0.5 text-mute hover:bg-sand-3 hover:text-ink" onClick={() => setKeepFwd(false)}>
+                <X size={13} strokeWidth={ICON_STROKE} />
+              </button>
+            </span>
+          ))}
+          {files.map((f, i) => (
+            <span key={`${f.name}-${i}`} className="badge inline-flex items-center gap-1.5 rounded-full bg-sand py-1 pr-1.5 pl-3 text-[12.5px]">
+              <Paperclip size={13} strokeWidth={ICON_STROKE} />
+              <span className="max-w-[180px] truncate">{f.name}</span>
+              <span className="text-mute">{fileSize(f.size)}</span>
+              <button
+                aria-label="첨부 삭제"
+                className="rounded-full p-0.5 text-mute hover:bg-sand-3 hover:text-ink"
+                onClick={() => setFiles((arr) => arr.filter((_, j) => j !== i))}
+              >
+                <X size={13} strokeWidth={ICON_STROKE} />
+              </button>
+            </span>
+          ))}
+        </div>
+      )}
+
+      <div className="flex h-[60px] shrink-0 items-center gap-2 border-t border-line px-4">
+        <button
+          onClick={() => void send()}
+          disabled={sending}
+          className="label inline-flex h-10 items-center gap-2 rounded-[11px] bg-accent px-5 text-[14px] font-semibold text-white transition-colors hover:bg-black disabled:opacity-60"
+        >
+          {sending ? <Loader2 size={16} strokeWidth={ICON_STROKE} className="animate-spin" /> : <Send size={16} strokeWidth={ICON_STROKE} />}
+          {sending ? "보내는 중" : "보내기"}
+        </button>
+        <span className="label hidden text-[12px] text-mute sm:inline">⌘/Ctrl + Enter</span>
+        <input
+          ref={fileInput}
+          type="file"
+          multiple
+          className="hidden"
+          onChange={(e) => {
+            const list = e.target.files;
+            if (list) setFiles((f) => [...f, ...Array.from(list)]);
+            e.target.value = "";
+          }}
+        />
+        <div className="ml-auto flex items-center">
+          <IconButton icon={Paperclip} label="파일 첨부" onClick={() => fileInput.current?.click()} />
+          <IconButton icon={Trash2} label="삭제" onClick={discard} />
+        </div>
+      </div>
+    </div>
+  );
+}

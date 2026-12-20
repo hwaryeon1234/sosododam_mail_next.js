@@ -1,0 +1,156 @@
+import type { AccountDTO, Address, AttachmentDTO, MessageDetail } from "./types";
+import { escapeHtml, formatAddress, longDate } from "./format";
+
+export interface ComposeDraft {
+  key: number;
+  accountId: number | null;
+  to: string;
+  cc: string;
+  bcc: string;
+  subject: string;
+  bodyHtml: string;
+  inReplyTo?: string;
+  references?: string;
+  replyToMessageId?: number;
+  forwardAttachmentsFrom?: number;
+  forwardAttachments?: AttachmentDTO[];
+}
+
+const ALLOWED_TAGS = new Set([
+  "a", "b", "strong", "i", "em", "u", "s", "strike", "p", "div", "span", "br", "hr", "ul", "ol", "li",
+  "blockquote", "pre", "code", "h1", "h2", "h3", "h4", "h5", "h6", "table", "thead", "tbody", "tfoot",
+  "tr", "td", "th", "img", "font", "center", "small", "sup", "sub",
+]);
+const ALLOWED_ATTRS = new Set(["href", "src", "alt", "title", "style", "colspan", "rowspan", "align", "valign", "width", "height", "color", "bgcolor", "border", "cellpadding", "cellspacing", "face", "size"]);
+
+/**
+ * 답장/전달 인용용 HTML 정리 (작성 에디터는 앱 문서 안에 있으므로 반드시 정리).
+ * DOMParser로 파싱(스크립트 실행 안 됨) 후 허용 태그·속성만 남김.
+ */
+export function sanitizeForQuote(html: string): string {
+  const doc = new DOMParser().parseFromString(html, "text/html");
+  const walk = (node: Element) => {
+    for (const child of [...node.children]) {
+      const tag = child.tagName.toLowerCase();
+      if (["script", "style", "iframe", "object", "embed", "form", "input", "button", "textarea", "select", "link", "meta", "svg", "math", "video", "audio", "head", "title", "base"].includes(tag)) {
+        child.remove();
+        continue;
+      }
+      walk(child);
+      if (!ALLOWED_TAGS.has(tag)) {
+        child.replaceWith(...child.childNodes);
+        continue;
+      }
+      for (const attr of [...child.attributes]) {
+        const name = attr.name.toLowerCase();
+        const val = attr.value.trim();
+        if (!ALLOWED_ATTRS.has(name)) child.removeAttribute(attr.name);
+        else if ((name === "href" || name === "src") && !/^(https?:|mailto:)/i.test(val)) child.removeAttribute(attr.name);
+        else if (name === "style") {
+          const cleaned = val.replace(/(position|z-index)\s*:[^;]+;?/gi, "").replace(/url\s*\([^)]*\)/gi, "").replace(/expression\s*\(/gi, "");
+          child.setAttribute("style", cleaned);
+        }
+      }
+      if (tag === "img" && !child.getAttribute("src")) {
+        child.remove(); // cid: 등 외부에서 볼 수 없는 이미지는 인용에서 제외
+        continue;
+      }
+      if (tag === "a") {
+        child.setAttribute("target", "_blank");
+        child.setAttribute("rel", "noopener noreferrer");
+      }
+    }
+  };
+  walk(doc.body);
+  return doc.body.innerHTML;
+}
+
+function textToHtml(text: string) {
+  return escapeHtml(text).replace(/\n/g, "<br>");
+}
+
+function prefixSubject(prefix: "Re" | "Fwd", subject: string) {
+  const re = prefix === "Re" ? /^\s*(re|회신|답장)\s*:/i : /^\s*(fwd?|전달)\s*:/i;
+  return re.test(subject) ? subject : `${prefix}: ${subject}`;
+}
+
+function sameAddr(a?: string, b?: string) {
+  return !!a && !!b && a.toLowerCase() === b.toLowerCase();
+}
+
+export function signatureHtml(account?: AccountDTO | null): string {
+  if (!account?.signature?.trim()) return "";
+  return `<div data-signature="1"><br>--<br>${textToHtml(account.signature)}</div>`;
+}
+
+function quotedBody(m: MessageDetail): string {
+  return m.html ? sanitizeForQuote(m.html) : textToHtml(m.text ?? "");
+}
+
+let seq = 1;
+
+export function newDraft(account: AccountDTO | null, init?: Partial<ComposeDraft>): ComposeDraft {
+  return {
+    key: seq++,
+    accountId: account?.id ?? null,
+    to: "",
+    cc: "",
+    bcc: "",
+    subject: "",
+    bodyHtml: `<div><br></div>${signatureHtml(account)}`,
+    ...init,
+  };
+}
+
+export function draftFrom(mode: "reply" | "replyAll" | "forward", m: MessageDetail, account: AccountDTO | undefined): ComposeDraft {
+  const from: Address = { name: m.fromName, address: m.fromAddr };
+  const me = account?.email;
+  const header = `${longDate(m.date)}, ${escapeHtml(formatAddress(from))} 님이 작성:`;
+
+  if (mode === "forward") {
+    const fwdHeader = [
+      "---------- 전달된 메일 ----------",
+      `보낸 사람: ${formatAddress(from)}`,
+      `날짜: ${longDate(m.date)}`,
+      `제목: ${m.subject}`,
+      `받는 사람: ${m.to.map(formatAddress).join(", ")}`,
+      m.cc.length ? `참조: ${m.cc.map(formatAddress).join(", ")}` : "",
+    ]
+      .filter(Boolean)
+      .map(escapeHtml)
+      .join("<br>");
+    return newDraft(account ?? null, {
+      subject: prefixSubject("Fwd", m.subject),
+      bodyHtml: `<div><br></div>${signatureHtml(account)}<br><div>${fwdHeader}</div><br><div>${quotedBody(m)}</div>`,
+      forwardAttachmentsFrom: m.id,
+      forwardAttachments: m.attachments.filter((a) => !a.inline),
+    });
+  }
+
+  const primary = m.replyTo.length ? m.replyTo : [from];
+  let to = primary.filter((a) => !sameAddr(a.address, me));
+  if (!to.length) to = m.to; // 내가 보낸 메일에 답장하는 경우
+  let cc: Address[] = [];
+  if (mode === "replyAll") {
+    const seen = new Set(to.map((a) => a.address?.toLowerCase()));
+    const add = (a: Address) => {
+      const k = a.address?.toLowerCase();
+      if (!k || seen.has(k) || sameAddr(k, me)) return;
+      seen.add(k);
+      cc.push(a);
+    };
+    m.to.forEach(add);
+    m.cc.forEach(add);
+  }
+  cc = cc.filter(Boolean);
+
+  return newDraft(account ?? null, {
+    to: to.map(formatAddress).join(", "),
+    cc: cc.map(formatAddress).join(", "),
+    subject: prefixSubject("Re", m.subject),
+    bodyHtml: `<div><br></div>${signatureHtml(account)}<br><div>${header}</div><blockquote style="margin:0 0 0 0.8ex;border-left:2px solid #d9d2c8;padding-left:1ex;color:#55504a">${quotedBody(m)}</blockquote>`,
+    inReplyTo: m.messageId ?? undefined,
+    references: [m.references, m.messageId].filter(Boolean).join(" ") || undefined,
+    replyToMessageId: m.id,
+  });
+}

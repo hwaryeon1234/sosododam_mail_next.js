@@ -1,0 +1,133 @@
+import Database from "better-sqlite3";
+import path from "node:path";
+import { dataDir } from "./paths";
+
+const g = globalThis as unknown as { __mailDb?: Database.Database };
+
+function open(): Database.Database {
+  const db = new Database(path.join(dataDir(), "mail.db"));
+  db.pragma("journal_mode = WAL");
+  db.pragma("synchronous = NORMAL");
+  db.pragma("foreign_keys = ON");
+  db.pragma("cache_size = -64000");
+  migrate(db);
+  return db;
+}
+
+function migrate(db: Database.Database) {
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS accounts (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      name TEXT NOT NULL,
+      email TEXT NOT NULL,
+      color TEXT NOT NULL,
+      username TEXT NOT NULL,
+      password_enc TEXT NOT NULL,
+      imap_host TEXT NOT NULL,
+      imap_port INTEGER NOT NULL,
+      imap_secure INTEGER NOT NULL,
+      smtp_host TEXT NOT NULL,
+      smtp_port INTEGER NOT NULL,
+      smtp_secure INTEGER NOT NULL,
+      signature TEXT NOT NULL DEFAULT '',
+      enabled INTEGER NOT NULL DEFAULT 1,
+      sort INTEGER NOT NULL DEFAULT 0,
+      created_at INTEGER NOT NULL
+    );
+
+    CREATE TABLE IF NOT EXISTS folders (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      account_id INTEGER NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
+      path TEXT NOT NULL,
+      name TEXT NOT NULL,
+      delimiter TEXT,
+      special_use TEXT,
+      uidvalidity TEXT,
+      total INTEGER NOT NULL DEFAULT 0,
+      unread INTEGER NOT NULL DEFAULT 0,
+      last_sync INTEGER NOT NULL DEFAULT 0,
+      selectable INTEGER NOT NULL DEFAULT 1,
+      UNIQUE(account_id, path)
+    );
+
+    CREATE TABLE IF NOT EXISTS messages (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      account_id INTEGER NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
+      folder_id INTEGER NOT NULL REFERENCES folders(id) ON DELETE CASCADE,
+      uid INTEGER NOT NULL,
+      message_id TEXT,
+      in_reply_to TEXT,
+      refs TEXT,
+      subject TEXT NOT NULL DEFAULT '',
+      from_name TEXT NOT NULL DEFAULT '',
+      from_addr TEXT NOT NULL DEFAULT '',
+      to_json TEXT NOT NULL DEFAULT '[]',
+      cc_json TEXT NOT NULL DEFAULT '[]',
+      reply_to_json TEXT NOT NULL DEFAULT '[]',
+      date INTEGER NOT NULL,
+      size INTEGER NOT NULL DEFAULT 0,
+      seen INTEGER NOT NULL DEFAULT 0,
+      flagged INTEGER NOT NULL DEFAULT 0,
+      answered INTEGER NOT NULL DEFAULT 0,
+      has_attachments INTEGER NOT NULL DEFAULT 0,
+      snippet TEXT NOT NULL DEFAULT '',
+      body_fetched INTEGER NOT NULL DEFAULT 0,
+      html TEXT,
+      text TEXT,
+      UNIQUE(folder_id, uid)
+    );
+    CREATE INDEX IF NOT EXISTS idx_messages_folder_date ON messages(folder_id, date DESC);
+    CREATE INDEX IF NOT EXISTS idx_messages_account_date ON messages(account_id, date DESC);
+    CREATE INDEX IF NOT EXISTS idx_messages_date ON messages(date DESC);
+
+    CREATE TABLE IF NOT EXISTS attachments (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      message_id INTEGER NOT NULL REFERENCES messages(id) ON DELETE CASCADE,
+      filename TEXT NOT NULL,
+      content_type TEXT NOT NULL,
+      size INTEGER NOT NULL,
+      cid TEXT,
+      inline INTEGER NOT NULL DEFAULT 0,
+      content BLOB
+    );
+    CREATE INDEX IF NOT EXISTS idx_attachments_message ON attachments(message_id);
+
+    -- 한글 부분 일치 검색을 위해 trigram 토크나이저 사용
+    CREATE VIRTUAL TABLE IF NOT EXISTS messages_fts USING fts5(
+      subject, sender, recipients, body,
+      content='', contentless_delete=1, tokenize='trigram'
+    );
+
+    CREATE TRIGGER IF NOT EXISTS messages_ad AFTER DELETE ON messages BEGIN
+      DELETE FROM messages_fts WHERE rowid = old.id;
+    END;
+  `);
+}
+
+export function db(): Database.Database {
+  return g.__mailDb ?? (g.__mailDb = open());
+}
+
+/** FTS 인덱스 갱신 (contentless 테이블이라 행 단위로 교체) */
+export function indexMessage(id: number) {
+  const d = db();
+  const m = d
+    .prepare(
+      `SELECT id, subject, from_name, from_addr, to_json, cc_json, snippet, text FROM messages WHERE id = ?`,
+    )
+    .get(id) as
+    | { id: number; subject: string; from_name: string; from_addr: string; to_json: string; cc_json: string; snippet: string; text: string | null }
+    | undefined;
+  if (!m) return;
+  const recips = [...JSON.parse(m.to_json), ...JSON.parse(m.cc_json)]
+    .map((a: { name?: string; address?: string }) => `${a.name ?? ""} ${a.address ?? ""}`)
+    .join(" ");
+  d.prepare(`DELETE FROM messages_fts WHERE rowid = ?`).run(id);
+  d.prepare(`INSERT INTO messages_fts(rowid, subject, sender, recipients, body) VALUES (?, ?, ?, ?, ?)`).run(
+    id,
+    m.subject,
+    `${m.from_name} ${m.from_addr}`,
+    recips,
+    (m.text ?? m.snippet ?? "").slice(0, 100_000),
+  );
+}

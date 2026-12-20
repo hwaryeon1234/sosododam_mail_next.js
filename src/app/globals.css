@@ -1,0 +1,129 @@
+@import "pretendard/dist/web/variable/pretendardvariable-dynamic-subset.css";
+@import "tailwindcss";
+
+@theme {
+  --font-sans: "Pretendard Variable", Pretendard, -apple-system, BlinkMacSystemFont, system-ui, "Apple SD Gothic Neo", "Noto Sans KR", sans-serif;
+
+  --color-paper: #ffffff;      /* 메인 배경 */
+  --color-sand: #faf8f5;       /* 사이드바·보조 카드 */
+  --color-sand-2: #f3efe9;     /* hover / 선택 */
+  --color-sand-3: #ebe5dc;     /* 강한 선택 */
+  --color-line: #ece7e0;       /* 구분선 */
+  --color-ink: #23211e;        /* 본문 텍스트 */
+  --color-ink-2: #55504a;      /* 보조 텍스트 */
+  --color-mute: #8f887f;       /* 흐린 텍스트 */
+  --color-accent: #2f2b26;     /* 주요 버튼 */
+  --color-live: #3f9c6b;       /* 실시간 상태 */
+  --color-warn: #c9822b;
+  --color-danger: #c2493d;
+  --color-star: #d9a21b;
+
+  --radius-card: 14px;
+  --shadow-card: 0 1px 2px rgba(35, 33, 30, 0.04), 0 4px 16px rgba(35, 33, 30, 0.05);
+  --shadow-pop: 0 8px 32px rgba(35, 33, 30, 0.12), 0 2px 6px rgba(35, 33, 30, 0.06);
+}
+
+html,
+body {
+  height: 100%;
+  background: var(--color-paper);
+  color: var(--color-ink);
+  font-family: var(--font-sans);
+  -webkit-font-smoothing: antialiased;
+  word-break: keep-all;
+  overflow-wrap: break-word;
+  color-scheme: light;
+}
+
+body {
+  overflow: hidden;
+  font-size: 14px;
+  letter-spacing: -0.01em;
+}
+
+/* 배지·라벨은 줄바꿈 금지 */
+.badge,
+.label {
+  white-space: nowrap;
+}
+
+button {
+  cursor: pointer;
+}
+button:disabled {
+  cursor: default;
+}
+
+/* 얇은 스크롤바 */
+.scroll-thin {
+  scrollbar-width: thin;
+  scrollbar-color: #ddd5ca transparent;
+}
+.scroll-thin::-webkit-scrollbar {
+  width: 8px;
+  height: 8px;
+}
+.scroll-thin::-webkit-scrollbar-thumb {
+  background: #ddd5ca;
+  border-radius: 8px;
+  border: 2px solid transparent;
+  background-clip: content-box;
+}
+
+/* 메일 작성 에디터 */
+.editor:empty::before {
+  content: attr(data-placeholder);
+  color: var(--color-mute);
+}
+.editor blockquote {
+  border-left: 3px solid var(--color-line);
+  margin: 8px 0;
+  padding-left: 12px;
+  color: var(--color-ink-2);
+}
+.editor ul {
+  list-style: disc;
+  padding-left: 22px;
+}
+.editor ol {
+  list-style: decimal;
+  padding-left: 22px;
+}
+.editor a {
+  color: #2f6fd1;
+  text-decoration: underline;
+}
+
+/* 플레인 텍스트 메일 */
+.plain-body {
+  white-space: pre-wrap;
+  font-size: 14.5px;
+  line-height: 1.7;
+}
+
+@keyframes pulse-dot {
+  0%,
+  100% {
+    opacity: 1;
+  }
+  50% {
+    opacity: 0.35;
+  }
+}
+.pulse-dot {
+  animation: pulse-dot 2s ease-in-out infinite;
+}
+
+@keyframes toast-in {
+  from {
+    opacity: 0;
+    transform: translateY(8px);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+.toast-in {
+  animation: toast-in 0.18s ease-out;
+}

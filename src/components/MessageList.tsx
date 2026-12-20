@@ -1,0 +1,239 @@
+"use client";
+
+import { CornerUpLeft, Inbox, Loader2, MailOpen, Paperclip, Search, Star, Trash2, X } from "lucide-react";
+import { useEffect, useRef } from "react";
+import { listDate } from "@/lib/format";
+import type { AccountDTO, MessageSummary } from "@/lib/types";
+import { ColorDot, ICON_STROKE, cx } from "./ui";
+
+export type ListFilter = "all" | "unread" | "flagged" | "attachments";
+
+const FILTERS: { key: ListFilter; label: string }[] = [
+  { key: "all", label: "전체" },
+  { key: "unread", label: "안읽음" },
+  { key: "flagged", label: "별표" },
+  { key: "attachments", label: "첨부" },
+];
+
+export default function MessageList({
+  title,
+  subtitle,
+  header,
+  items,
+  accounts,
+  selectedId,
+  loading,
+  hasMore,
+  query,
+  filter,
+  showAccountFilter,
+  accountFilter,
+  onAccountFilter,
+  onQuery,
+  onFilter,
+  onSelect,
+  onLoadMore,
+  onToggleFlag,
+  onDelete,
+  onToggleSeen,
+  searchRef,
+}: {
+  title: string;
+  subtitle?: string;
+  header?: React.ReactNode;
+  items: MessageSummary[];
+  accounts: Map<number, AccountDTO>;
+  selectedId: number | null;
+  loading: boolean;
+  hasMore: boolean;
+  query: string;
+  filter: ListFilter;
+  showAccountFilter: boolean;
+  accountFilter: number | null;
+  onAccountFilter: (id: number | null) => void;
+  onQuery: (q: string) => void;
+  onFilter: (f: ListFilter) => void;
+  onSelect: (m: MessageSummary) => void;
+  onLoadMore: () => void;
+  onToggleFlag: (m: MessageSummary) => void;
+  onDelete: (m: MessageSummary) => void;
+  onToggleSeen: (m: MessageSummary) => void;
+  searchRef: React.RefObject<HTMLInputElement | null>;
+}) {
+  const sentinel = useRef<HTMLDivElement>(null);
+  const listRef = useRef<HTMLDivElement>(null);
+
+  // 무한 스크롤
+  useEffect(() => {
+    const el = sentinel.current;
+    if (!el) return;
+    const io = new IntersectionObserver((entries) => entries[0].isIntersecting && hasMore && !loading && onLoadMore(), {
+      root: listRef.current,
+      rootMargin: "400px",
+    });
+    io.observe(el);
+    return () => io.disconnect();
+  }, [hasMore, loading, onLoadMore]);
+
+  // 선택된 메일이 보이도록 스크롤
+  useEffect(() => {
+    if (selectedId == null) return;
+    listRef.current?.querySelector(`[data-id="${selectedId}"]`)?.scrollIntoView({ block: "nearest" });
+  }, [selectedId]);
+
+  const accountList = [...accounts.values()];
+
+  return (
+    <section className="flex h-full w-[400px] shrink-0 flex-col border-r border-line bg-paper xl:w-[440px]">
+      <div className="px-5 pt-5 pb-3">
+        <div className="mb-3.5 flex items-start justify-between gap-3">
+          <div className="min-w-0">
+            <h1 className="truncate text-[19px] font-bold tracking-tight">{title}</h1>
+            {subtitle && <div className="mt-0.5 truncate text-[12.5px] text-mute">{subtitle}</div>}
+          </div>
+          {header}
+        </div>
+        <div className="relative">
+          <Search size={16} strokeWidth={ICON_STROKE} className="pointer-events-none absolute top-1/2 left-3 -translate-y-1/2 text-mute" />
+          <input
+            ref={searchRef}
+            value={query}
+            onChange={(e) => onQuery(e.target.value)}
+            onKeyDown={(e) => e.key === "Escape" && (onQuery(""), e.currentTarget.blur())}
+            placeholder="제목, 보낸 사람, 본문 검색"
+            className="h-10 w-full rounded-[12px] border border-transparent bg-sand pr-9 pl-9 text-[13.5px] outline-none placeholder:text-mute focus:border-line focus:bg-paper"
+          />
+          {query && (
+            <button
+              aria-label="검색어 지우기"
+              onClick={() => onQuery("")}
+              className="absolute top-1/2 right-2.5 -translate-y-1/2 rounded-md p-0.5 text-mute hover:text-ink"
+            >
+              <X size={15} strokeWidth={ICON_STROKE} />
+            </button>
+          )}
+        </div>
+        <div className="mt-3 flex items-center gap-1.5 overflow-x-auto">
+          {FILTERS.map((f) => (
+            <button
+              key={f.key}
+              onClick={() => onFilter(f.key)}
+              className={cx(
+                "label h-7 rounded-full px-3 text-[12.5px] font-medium transition-colors",
+                filter === f.key ? "bg-accent text-white" : "bg-sand text-ink-2 hover:bg-sand-2",
+              )}
+            >
+              {f.label}
+            </button>
+          ))}
+          {showAccountFilter && accountList.length > 1 && (
+            <select
+              value={accountFilter ?? ""}
+              onChange={(e) => onAccountFilter(e.target.value ? Number(e.target.value) : null)}
+              className="label ml-auto h-7 max-w-[150px] rounded-full border-0 bg-sand px-3 text-[12.5px] text-ink-2 outline-none hover:bg-sand-2"
+              aria-label="계정 필터"
+            >
+              <option value="">모든 계정</option>
+              {accountList.map((a) => (
+                <option key={a.id} value={a.id}>
+                  {a.name}
+                </option>
+              ))}
+            </select>
+          )}
+        </div>
+      </div>
+
+      <div ref={listRef} className="scroll-thin min-h-0 flex-1 overflow-y-auto px-2.5 pb-3">
+        {items.map((m) => {
+          const acc = accounts.get(m.accountId);
+          const selected = m.id === selectedId;
+          return (
+            <div
+              key={m.id}
+              data-id={m.id}
+              role="button"
+              tabIndex={-1}
+              onClick={() => onSelect(m)}
+              className={cx(
+                "group relative mb-0.5 cursor-default rounded-[12px] px-3.5 py-3 transition-colors",
+                selected ? "bg-sand-3" : "hover:bg-sand",
+              )}
+            >
+              <div className="flex items-center gap-2">
+                <span className="flex w-2 shrink-0 justify-center">
+                  {!m.seen && <span className="h-2 w-2 rounded-full bg-[#3a73d6]" aria-label="안읽음" />}
+                </span>
+                <span className={cx("min-w-0 flex-1 truncate text-[14px]", m.seen ? "text-ink-2" : "font-semibold text-ink")}>
+                  {m.fromName || m.fromAddr || "(보낸 사람 없음)"}
+                </span>
+                <span className="badge shrink-0 text-[12px] text-mute tabular-nums group-hover:invisible">{listDate(m.date)}</span>
+              </div>
+              <div className="mt-0.5 flex items-center gap-2 pl-4">
+                <span className={cx("min-w-0 flex-1 truncate text-[13.5px]", m.seen ? "text-ink-2" : "font-medium text-ink")}>
+                  {m.subject || "(제목 없음)"}
+                </span>
+                <span className="flex shrink-0 items-center gap-1 text-mute">
+                  {m.answered && <CornerUpLeft size={13} strokeWidth={ICON_STROKE} aria-label="답장함" />}
+                  {m.hasAttachments && <Paperclip size={13} strokeWidth={ICON_STROKE} aria-label="첨부" />}
+                  {m.flagged && <Star size={13} strokeWidth={ICON_STROKE} className="fill-star text-star" aria-label="별표" />}
+                </span>
+              </div>
+              <div className="mt-1 flex items-center gap-2 pl-4">
+                <span className="line-clamp-1 min-w-0 flex-1 text-[12.5px] leading-relaxed text-mute">{m.snippet || "\u00a0"}</span>
+                {acc && (
+                  <span className="badge flex shrink-0 items-center gap-1 text-[11.5px] text-mute" title={acc.email}>
+                    <ColorDot color={acc.color} size={7} />
+                    <span className="max-w-[90px] truncate">{acc.name}</span>
+                  </span>
+                )}
+              </div>
+
+              {/* hover 빠른 작업 */}
+              <div className="absolute top-2 right-2 hidden items-center gap-0.5 rounded-[10px] border border-line bg-paper p-0.5 shadow-card group-hover:flex">
+                <QuickBtn label={m.seen ? "안읽음으로 표시" : "읽음으로 표시"} onClick={() => onToggleSeen(m)}>
+                  <MailOpen size={15} strokeWidth={ICON_STROKE} />
+                </QuickBtn>
+                <QuickBtn label={m.flagged ? "별표 해제" : "별표"} onClick={() => onToggleFlag(m)}>
+                  <Star size={15} strokeWidth={ICON_STROKE} className={m.flagged ? "fill-star text-star" : ""} />
+                </QuickBtn>
+                <QuickBtn label="삭제" onClick={() => onDelete(m)}>
+                  <Trash2 size={15} strokeWidth={ICON_STROKE} />
+                </QuickBtn>
+              </div>
+            </div>
+          );
+        })}
+
+        {!loading && items.length === 0 && (
+          <div className="flex flex-col items-center justify-center gap-2 px-6 py-20 text-center text-mute">
+            {query ? <Search size={28} strokeWidth={1.5} /> : <Inbox size={28} strokeWidth={1.5} />}
+            <div className="text-[13.5px]">{query ? "검색 결과가 없습니다." : "메일이 없습니다."}</div>
+          </div>
+        )}
+        <div ref={sentinel} className="h-px" />
+        {loading && (
+          <div className="flex justify-center py-5 text-mute">
+            <Loader2 size={18} strokeWidth={ICON_STROKE} className="animate-spin" />
+          </div>
+        )}
+      </div>
+    </section>
+  );
+}
+
+function QuickBtn({ label, onClick, children }: { label: string; onClick: () => void; children: React.ReactNode }) {
+  return (
+    <button
+      title={label}
+      aria-label={label}
+      onClick={(e) => {
+        e.stopPropagation();
+        onClick();
+      }}
+      className="inline-flex h-7 w-7 items-center justify-center rounded-[8px] text-ink-2 hover:bg-sand-2 hover:text-ink"
+    >
+      {children}
+    </button>
+  );
+}
