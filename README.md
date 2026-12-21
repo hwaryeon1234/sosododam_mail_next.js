@@ -69,7 +69,7 @@ http://127.0.0.1:3000 에 접속한 뒤 **계정 추가**에서 메일 계정을
 | `APP_PASSWORD` | 로그인 비밀번호. 설정하면 `/login` 화면에서 아이디·비밀번호로 로그인해야 앱을 쓸 수 있습니다. **외부에서 접근 가능한 곳에 띄울 때는 필수**, 12자 이상(문장형) 권장 |
 | `SESSION_SECRET` | (선택) 세션 쿠키 서명에 섞는 추가 비밀값. 바꾸면 모든 기기가 로그아웃됩니다 |
 | `ALLOWED_HOSTS` | 비밀번호 없이 localhost 외의 주소로 접속할 때 허용할 호스트 (쉼표로 구분, 예: `mail.home.lan,192.168.0.5`) |
-| `TRUST_PROXY` | 리버스 프록시(nginx 등) 뒤에서 실행할 때 `1` — 로그인 시도 제한에 `X-Forwarded-For`를 사용 |
+| `TRUST_PROXY` | 리버스 프록시(nginx 등) 뒤에서 실행할 때 `1` — 로그인 잠금을 `X-Forwarded-For`(접속 IP)별로 나누고, 프록시가 `Host`를 내부 주소로 바꿔 보내도 `X-Forwarded-Host`로 같은 출처를 확인 |
 | `SYNC_INBOX_LIMIT` / `SYNC_FOLDER_LIMIT` | 초기 동기화 범위 (기본 받은편지함 1000통, 기타 폴더 300통) |
 | `IMAP_ALLOW_SELF_SIGNED` | `1`이면 자체 서명 인증서 허용 (사내 메일 서버용) |
 

@@ -19,7 +19,9 @@ export async function proxy(req: NextRequest) {
     });
   }
 
-  if (pathname.startsWith("/api/") && isCrossSiteWrite(req.method, req.headers.get("origin"), req.headers.get("sec-fetch-site"), host)) {
+  // 리버스 프록시가 Host를 내부 주소로 바꿔 보내는 경우를 위해, TRUST_PROXY=1이면 X-Forwarded-Host도 인정
+  const forwardedHost = process.env.TRUST_PROXY === "1" ? req.headers.get("x-forwarded-host") : null;
+  if (pathname.startsWith("/api/") && isCrossSiteWrite(req.method, req.headers.get("origin"), req.headers.get("sec-fetch-site"), host, forwardedHost)) {
     return NextResponse.json({ error: "다른 사이트에서 보낸 요청은 처리하지 않습니다.", code: "cross_site" }, { status: 403 });
   }
 

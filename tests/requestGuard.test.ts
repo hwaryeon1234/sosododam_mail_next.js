@@ -33,6 +33,11 @@ describe("isCrossSiteWrite (CSRF 방어)", () => {
     expect(isCrossSiteWrite("POST", "https://evil.com", "cross-site", "localhost:3000")).toBe(true);
     expect(isCrossSiteWrite("DELETE", "http://localhost:4000", null, "localhost:3000")).toBe(true);
   });
+  it("리버스 프록시: X-Forwarded-Host(신뢰할 때만 전달)도 같은 출처로 인정", () => {
+    expect(isCrossSiteWrite("POST", "https://mail.example.com", null, "127.0.0.1:3000")).toBe(true);
+    expect(isCrossSiteWrite("POST", "https://mail.example.com", null, "127.0.0.1:3000", "mail.example.com")).toBe(false);
+    expect(isCrossSiteWrite("POST", "https://evil.com", null, "127.0.0.1:3000", "mail.example.com")).toBe(true);
+  });
   it("Origin: null(샌드박스 iframe 등)은 차단", () => {
     expect(isCrossSiteWrite("POST", "null", null, "localhost:3000")).toBe(true);
   });
