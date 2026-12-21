@@ -65,6 +65,8 @@ class AccountWorker {
   private prefetching = false;
   private inboxPath = "INBOX";
   private reconcilePending = false;
+  /** 이동·삭제를 서버에 요청 중인 메일 (폴더별 UID → 만료 시각). 대조할 때 다시 받지 않음 */
+  private removing = new Map<number, Map<number, number>>();
   /** 실행 취소로 되돌아오는 메일(Message-ID): 새 UID로 다시 나타나도 '새 메일' 알림을 띄우지 않음 */
   private quietIds = new Map<string, number>();
   private lastReconcile = new Map<number, number>();
@@ -305,6 +307,17 @@ class AccountWorker {
       }
       const gone = [...local.keys()].filter((u) => u <= maxUid && !serverUids.has(u));
       store.deleteByUids(folder.id, gone);
+      // 서버에는 있는데 로컬에 없는 메일(이동·삭제 요청이 실패한 경우 등)은 다시 받음.
+      // 지금 이동·삭제 중인 메일은 곧 서버에서도 사라지므로 건너뜀
+      const pending = this.pendingRemoval(folder.id);
+      const missing = [...serverUids].filter((u) => !local.has(u) && !pending.has(u));
+      if (missing.length) {
+        const refetched: FetchMessageObject[] = [];
+        for (let i = 0; i < missing.length; i += 200)
+          for await (const m of client.fetch(missing.slice(i, i + 200).join(","), HEADER_QUERY, { uid: true })) refetched.push(m);
+        const restored = store.upsertFetched(this.id, folder.id, refetched);
+        if (restored.length) log(this.id, "warn", `${folder.path}: 로컬에서 빠져 있던 메일 ${restored.length}통을 다시 받았습니다.`);
+      }
     }
 
     store.setFolderSync(folder.id, uidValidity);
@@ -460,6 +473,28 @@ class AccountWorker {
       emit({ type: "messages:changed", accountId: this.id, folderId: folder.id });
       return { added: added.length, remaining: older.length - take.length };
     });
+  }
+
+  /** 이동·삭제를 요청하기 직전에 표시 (2분 뒤 자동 해제) */
+  markRemoving(folderId: number, uids: number[]) {
+    const m = this.removing.get(folderId) ?? new Map<number, number>();
+    const exp = Date.now() + 120_000;
+    for (const u of uids) m.set(u, exp);
+    this.removing.set(folderId, m);
+  }
+
+  /** 요청이 실패하면 표시를 지워 다음 대조 때 다시 받게 함 */
+  clearRemoving(folderId: number, uids: number[]) {
+    const m = this.removing.get(folderId);
+    if (m) for (const u of uids) m.delete(u);
+  }
+
+  private pendingRemoval(folderId: number): Set<number> {
+    const m = this.removing.get(folderId);
+    if (!m) return new Set();
+    const now = Date.now();
+    for (const [u, exp] of m) if (exp < now) m.delete(u);
+    return new Set(m.keys());
   }
 
   /** 곧 다시 나타날 메일(실행 취소)의 알림을 1분 동안 끔 */

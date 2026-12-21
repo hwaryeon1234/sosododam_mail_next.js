@@ -144,6 +144,7 @@ export async function applyAction(ids: number[], action: MessageAction, targetFo
         }
         case "delete": {
           const trash = store.getSpecialFolder(accountId, "\\Trash");
+          w.markRemoving(folderId, group.map((r) => r.uid));
           store.deleteLocal(localIds);
           store.refreshFolderCounts(folderId);
           emit({ type: "messages:changed", accountId, folderId });
@@ -170,6 +171,7 @@ export async function applyAction(ids: number[], action: MessageAction, targetFo
             throw new Error(action === "archive" ? "보관함 폴더가 없습니다." : action === "spam" ? "스팸편지함 폴더가 없습니다." : "대상 폴더를 찾을 수 없습니다.");
           if (target.account_id !== accountId) throw new Error("다른 계정의 폴더로는 이동할 수 없습니다.");
           if (target.id === folderId) break;
+          w.markRemoving(folderId, group.map((r) => r.uid));
           store.deleteLocal(localIds);
           store.refreshFolderCounts(folderId);
           emit({ type: "messages:changed", accountId, folderId });
@@ -180,11 +182,14 @@ export async function applyAction(ids: number[], action: MessageAction, targetFo
       }
     } catch (e) {
       errors.push((e as Error).message);
-      // 실패 시 서버 상태로 되돌리기
-      void sync
-        .worker(accountId)
-        .syncFolder(folderId)
-        .catch(() => {});
+      // 실패 시 서버 상태로 되돌리기: 이동·삭제 대기 표시를 지우고 다시 대조 → 로컬에서 먼저 지운 메일이 돌아옴
+      try {
+        const w = sync.worker(accountId);
+        w.clearRemoving(folderId, group.map((r) => r.uid));
+        void w.syncFolder(folderId).catch(() => {});
+      } catch {
+        /* 계정이 꺼져 있으면 다음 연결 때 대조 */
+      }
     }
   }
   emit({ type: "folders:changed", accountId: rows[0]?.account_id ?? 0 });

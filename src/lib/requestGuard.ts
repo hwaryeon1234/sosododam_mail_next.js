@@ -38,11 +38,20 @@ const SAFE_METHODS = new Set(["GET", "HEAD", "OPTIONS"]);
  * - Origin이 있으면 Host와 같아야 함 (브라우저는 교차 출처 POST에 항상 Origin을 붙임)
  * - Origin이 없으면 Sec-Fetch-Site가 cross-site/same-site면 거부 (curl 등 비브라우저 요청은 허용)
  */
-export function isCrossSiteWrite(method: string, origin: string | null, secFetchSite: string | null, hostHeader: string | null): boolean {
+export function isCrossSiteWrite(
+  method: string,
+  origin: string | null,
+  secFetchSite: string | null,
+  hostHeader: string | null,
+  /** 리버스 프록시가 넘겨준 원래 주소 (TRUST_PROXY=1일 때만 넣을 것) */
+  forwardedHost?: string | null,
+): boolean {
   if (SAFE_METHODS.has(method.toUpperCase())) return false;
   if (origin && origin !== "null") {
     try {
-      return new URL(origin).host.toLowerCase() !== (hostHeader ?? "").trim().toLowerCase();
+      const o = new URL(origin).host.toLowerCase();
+      const hosts = [hostHeader, ...(forwardedHost ?? "").split(",")].map((h) => (h ?? "").trim().toLowerCase()).filter(Boolean);
+      return !hosts.includes(o);
     } catch {
       return true;
     }
