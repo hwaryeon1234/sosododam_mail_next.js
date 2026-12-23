@@ -65,3 +65,56 @@ describe("답장·전체 답장 주소", () => {
     expect(html).not.toContain("script");
   });
 });
+
+import { RAW_HTML_MARK, draftFromOutbox, draftFromSaved, hasComplexHtml, htmlPreviewDoc, htmlToPlainText, markRawHtml, stripRawHtmlMark } from "@/lib/compose";
+
+describe("HTML 직접 작성 모드", () => {
+  const src = `<html><head><style>.t{color:red}</style></head><body><table><tr><td><h1>세일 안내</h1><p>12월 <b>특가</b>입니다.</p><a href="https://example.com/sale">자세히</a></td></tr></table><script>alert(1)</script></body></html>`;
+
+  it("텍스트 본문: 태그·스타일·스크립트 제거, 링크 주소 보존, 줄바꿈 유지", () => {
+    const t = htmlToPlainText(src);
+    expect(t).toContain("세일 안내");
+    expect(t).toContain("12월 특가입니다.");
+    expect(t).toContain("자세히 (https://example.com/sale)");
+    expect(t).not.toMatch(/color:red|alert|<|>/);
+    expect(htmlToPlainText("<p>첫 줄<br>둘째 줄</p><p>셋째</p>")).toBe("첫 줄\n둘째 줄\n셋째");
+  });
+
+  it("임시본 표시는 한 번만 붙고 깔끔하게 떨어짐", () => {
+    const m = markRawHtml(markRawHtml("<p>x</p>"));
+    expect(m.split(RAW_HTML_MARK).length).toBe(2);
+    expect(stripRawHtmlMark(m)).toBe("<p>x</p>");
+    expect(stripRawHtmlMark("<p>x</p>")).toBe("<p>x</p>");
+  });
+
+  it("편집기가 못 담는 요소 감지", () => {
+    expect(hasComplexHtml(src)).toBe(true);
+    expect(hasComplexHtml('<p class="a">x</p>')).toBe(true);
+    expect(hasComplexHtml("<p><b>굵게</b> 그리고 <a href='https://x'>링크</a></p>")).toBe(false);
+  });
+
+  it("미리보기 문서에 스크립트·외부 연결 차단(CSP)을 넣음", () => {
+    for (const d of [htmlPreviewDoc(src), htmlPreviewDoc("<p>조각</p>"), htmlPreviewDoc("<html><body>x</body></html>")]) {
+      expect(d).toMatch(/Content-Security-Policy[^>]*default-src 'none'/);
+      expect(d).not.toMatch(/script-src/);
+    }
+    expect(htmlPreviewDoc(markRawHtml("<p>x</p>"))).not.toContain(RAW_HTML_MARK);
+  });
+
+  it("HTML 모드로 저장한 임시본은 HTML 모드로 다시 열림, 편집기 임시본은 편집기로", () => {
+    const base = { id: 5, accountId: 1, to: [], cc: [], bcc: [], subject: "s", attachments: [], text: "", inReplyTo: null, references: null } as unknown as MessageDetail;
+    const raw = draftFromSaved({ ...base, html: markRawHtml(src) });
+    expect(raw.htmlSource).toBe(src);
+    const normal = draftFromSaved({ ...base, html: '<div data-sdm-body="1"><p>안녕</p></div>' });
+    expect(normal.htmlSource).toBeUndefined();
+    expect(normal.bodyHtml).toContain("안녕");
+    // 다른 메일 앱에서 만든 임시본은 편집기로
+    expect(draftFromSaved({ ...base, html: "<p>apple</p>" }).htmlSource).toBeUndefined();
+  });
+
+  it("보내기 취소로 되돌린 메일: HTML 모드로 보낸 것은 HTML 모드로", () => {
+    const r = { id: 1, accountId: 1, to: "a@b.c", cc: "", bcc: "", subject: "s", attachments: [] };
+    expect(draftFromOutbox({ ...r, html: src }, []).htmlSource).toBe(src);
+    expect(draftFromOutbox({ ...r, html: '<div data-sdm-body="1">x</div>' }, []).htmlSource).toBeUndefined();
+  });
+});

@@ -3,6 +3,8 @@
 import {
   Bold,
   CalendarClock,
+  Code2,
+  Eye,
   Italic,
   Link2,
   List,
@@ -21,7 +23,7 @@ import {
 } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { api, type SendResult } from "@/lib/api";
-import { signatureHtml, wrapBody, type ComposeDraft } from "@/lib/compose";
+import { hasComplexHtml, htmlPreviewDoc, htmlToPlainText, markRawHtml, sanitizeForQuote, signatureHtml, wrapBody, type ComposeDraft } from "@/lib/compose";
 import { TZ, fileSize, formatAddress } from "@/lib/format";
 import type { AccountDTO, Address } from "@/lib/types";
 import { scheduleOptions } from "@/lib/when";
@@ -159,6 +161,11 @@ export default function Composer({
     version.current++;
   };
   const editor = useRef<HTMLDivElement>(null);
+  // HTML 직접 작성 모드: 소스를 그대로 발송 (미리보기는 스크립트가 막힌 격리 화면)
+  const [mode, setMode] = useState<"editor" | "html">(draft.htmlSource != null ? "html" : "editor");
+  const [htmlSrc, setHtmlSrcRaw] = useState(draft.htmlSource ?? "");
+  const [htmlTab, setHtmlTab] = useState<"source" | "preview">("source");
+  const setHtmlSrc = (v: string) => (markDirty(), setHtmlSrcRaw(v));
   const fileInput = useRef<HTMLInputElement>(null);
   const [dragOver, setDragOver] = useState(false);
 
@@ -211,8 +218,14 @@ export default function Composer({
     fd.set("cc", cc.replace(/,\s*$/, ""));
     fd.set("bcc", bcc.replace(/,\s*$/, ""));
     fd.set("subject", subject);
-    fd.set("html", wrapBody(el.innerHTML));
-    fd.set("text", el.innerText);
+    if (mode === "html") {
+      // 쓴 HTML 그대로 + HTML을 못 여는 메일 앱용 텍스트 본문. 임시본에는 다시 열 때 HTML 모드로 열리도록 표시
+      fd.set("html", forDraft ? markRawHtml(htmlSrc) : htmlSrc);
+      fd.set("text", htmlToPlainText(htmlSrc));
+    } else {
+      fd.set("html", wrapBody(el.innerHTML));
+      fd.set("text", el.innerText);
+    }
     if (draft.inReplyTo) fd.set("inReplyTo", draft.inReplyTo);
     if (draft.references) fd.set("references", draft.references);
     if (draft.replyToMessageId && !forDraft) fd.set("replyToMessageId", String(draft.replyToMessageId));
@@ -309,7 +322,31 @@ export default function Composer({
     }
   };
 
-  const isEmpty = () => !to && !cc && !bcc && !subject && !files.length && (editor.current?.innerText.trim().length ?? 0) <= 3;
+  const isEmpty = () =>
+    !to && !cc && !bcc && !subject && !files.length && (mode === "html" ? !htmlSrc.trim() : (editor.current?.innerText.trim().length ?? 0) <= 3);
+
+  /** 편집기 ↔ HTML 전환. HTML에서 편집기로 갈 때 편집기가 못 담는 요소가 있으면 확인 */
+  const switchMode = (next: "editor" | "html") => {
+    if (next === mode) return;
+    if (next === "html") {
+      setHtmlSrcRaw(editor.current?.innerHTML.trim() ? editor.current.innerHTML : htmlSrc);
+      setHtmlTab("source");
+      setMode("html");
+      return;
+    }
+    const apply = () => {
+      if (editor.current) editor.current.innerHTML = sanitizeForQuote(htmlSrc) || "<div><br></div>";
+      markDirty();
+      setMode("editor");
+    };
+    if (hasComplexHtml(htmlSrc)) {
+      setAsk({
+        title: "편집기로 바꿀까요?",
+        message: "스타일 시트(<style>)·표·클래스 같은 일부 서식은 편집기에서 지원하지 않아 사라질 수 있습니다. HTML 그대로 보내려면 HTML 모드를 유지하세요.",
+        actions: [{ label: "편집기로 바꾸기", variant: "danger", onClick: () => (setAsk(null), apply()) }],
+      });
+    } else apply();
+  };
 
   /** 닫기(X·Esc): 저장하지 않은 변경이 있으면 확인창 */
   const close = () => {
@@ -465,6 +502,31 @@ export default function Composer({
           />
         </div>
         <div className="flex items-center gap-0.5 py-1.5">
+          {mode === "html" ? (
+            <div className="flex rounded-[10px] bg-sand p-0.5 text-[12.5px]" role="tablist" aria-label="HTML 보기">
+              {(
+                [
+                  ["source", "소스", Code2],
+                  ["preview", "미리보기", Eye],
+                ] as const
+              ).map(([k, label, Icon]) => (
+                <button
+                  key={k}
+                  role="tab"
+                  aria-selected={htmlTab === k}
+                  onClick={() => setHtmlTab(k)}
+                  className={cx(
+                    "label inline-flex h-7 items-center gap-1.5 rounded-[8px] px-2.5",
+                    htmlTab === k ? "bg-paper font-semibold text-strong shadow-card" : "text-ink-2",
+                  )}
+                >
+                  <Icon size={14} strokeWidth={ICON_STROKE} />
+                  {label}
+                </button>
+              ))}
+            </div>
+          ) : (
+          <>
           <IconButton icon={Bold} label="굵게" size={16} onMouseDown={(e) => e.preventDefault()} onClick={() => exec("bold")} />
           <IconButton icon={Italic} label="기울임" size={16} onMouseDown={(e) => e.preventDefault()} onClick={() => exec("italic")} />
           <IconButton icon={Underline} label="밑줄" size={16} onMouseDown={(e) => e.preventDefault()} onClick={() => exec("underline")} />
@@ -474,10 +536,71 @@ export default function Composer({
           <IconButton icon={Quote} label="인용" size={16} onMouseDown={(e) => e.preventDefault()} onClick={() => exec("formatBlock", "blockquote")} />
           <IconButton icon={Link2} label="링크" size={16} onMouseDown={(e) => e.preventDefault()} onClick={addLink} />
           <IconButton icon={RemoveFormatting} label="서식 지우기" size={16} onMouseDown={(e) => e.preventDefault()} onClick={() => exec("removeFormat")} />
+          </>
+          )}
+          {/* 편집기 / HTML 전환 */}
+          <div className="ml-auto flex shrink-0 rounded-[10px] bg-sand p-0.5 text-[12.5px]" role="group" aria-label="작성 방식">
+            {(
+              [
+                ["editor", "편집기"],
+                ["html", "HTML"],
+              ] as const
+            ).map(([k, label]) => (
+              <button
+                key={k}
+                onMouseDown={(e) => e.preventDefault()}
+                onClick={() => switchMode(k)}
+                aria-pressed={mode === k}
+                title={k === "html" ? "HTML 소스를 직접 써서 그대로 보냅니다" : "서식 편집기로 씁니다"}
+                className={cx("label h-7 rounded-[8px] px-2.5", mode === k ? "bg-paper font-semibold text-strong shadow-card" : "text-ink-2")}
+              >
+                {label}
+              </button>
+            ))}
+          </div>
         </div>
       </div>
 
-      <div className="scroll-thin min-h-0 flex-1 overflow-y-auto px-5 pb-4">
+      {mode === "html" && (
+        <div className="flex min-h-0 flex-1 flex-col px-5 pb-3">
+          {htmlTab === "source" ? (
+            <textarea
+              value={htmlSrc}
+              onChange={(e) => setHtmlSrc(e.target.value)}
+              onKeyDown={(e) => {
+                // Tab은 들여쓰기(공백 2칸)로
+                if (e.key === "Tab" && !e.shiftKey && !e.metaKey && !e.ctrlKey) {
+                  e.preventDefault();
+                  const t = e.currentTarget;
+                  const { selectionStart: a, selectionEnd: b } = t;
+                  const v = t.value.slice(0, a) + "  " + t.value.slice(b);
+                  setHtmlSrc(v);
+                  requestAnimationFrame(() => t.setSelectionRange(a + 2, a + 2));
+                }
+              }}
+              spellCheck={false}
+              autoCapitalize="none"
+              aria-label="HTML 소스"
+              placeholder={'<table width="100%" style="font-family:sans-serif">\n  <tr><td><h1>안녕하세요</h1><p>본문을 HTML로 작성하세요.</p></td></tr>\n</table>'}
+              className="scroll-thin min-h-0 w-full flex-1 resize-none rounded-[12px] border border-line bg-sand px-3.5 py-3 font-mono text-[12.5px] leading-[1.65] text-strong outline-none focus:border-[#cfc6ba]"
+            />
+          ) : (
+            <iframe
+              title="HTML 미리보기"
+              sandbox="allow-popups allow-popups-to-escape-sandbox"
+              srcDoc={htmlPreviewDoc(htmlSrc || "<p style='color:#8f887f'>미리볼 내용이 없습니다.</p>")}
+              className="min-h-0 w-full flex-1 rounded-[12px] border border-line bg-white"
+            />
+          )}
+          <p className="mt-2 text-[12px] leading-relaxed text-mute">
+            {/<script\b/i.test(htmlSrc)
+              ? "스크립트는 대부분의 메일 앱에서 실행되지 않고 스팸으로 분류될 수 있어 넣지 않는 것이 좋습니다."
+              : "쓴 HTML을 그대로 보내고, HTML을 못 여는 메일 앱을 위한 텍스트 본문을 자동으로 함께 넣습니다. 스타일은 태그 안의 style 속성으로 쓰는 것이 가장 안전합니다."}
+          </p>
+        </div>
+      )}
+
+      <div className={cx("scroll-thin min-h-0 flex-1 overflow-y-auto px-5 pb-4", mode === "html" && "hidden")}>
         <div
           ref={editor}
           contentEditable
