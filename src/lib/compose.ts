@@ -20,6 +20,61 @@ export interface ComposeDraft {
   files?: File[];
   /** 발송 취소·예약 취소로 되돌린 메일이면 true (제목 표시용) */
   restored?: boolean;
+  /** HTML 직접 작성 모드로 열 때의 소스 (있으면 작성창이 HTML 모드로 열림) */
+  htmlSource?: string;
+}
+
+// ───────── HTML 직접 작성 모드 ─────────
+
+/** 임시본에만 붙이는 표시: 다시 열 때 HTML 모드로 열기 위함 (받는 사람에게 보이지 않는 주석) */
+export const RAW_HTML_MARK = "<!-- sdm:html -->";
+
+export function markRawHtml(src: string): string {
+  return RAW_HTML_MARK + "\n" + stripRawHtmlMark(src);
+}
+
+export function stripRawHtmlMark(src: string): string {
+  return src.startsWith(RAW_HTML_MARK) ? src.slice(RAW_HTML_MARK.length).replace(/^\r?\n/, "") : src;
+}
+
+/** 편집기가 다 담지 못해 편집기로 바꾸면 서식이 사라질 수 있는 요소 */
+export function hasComplexHtml(src: string): boolean {
+  return /<(style|html|head|body|table|script|link|meta|iframe|form|svg)\b/i.test(src) || /\bclass\s*=/i.test(src);
+}
+
+/** HTML → 텍스트 본문 (HTML을 못 여는 메일 앱용 대체 본문) */
+export function htmlToPlainText(src: string): string {
+  const doc = new DOMParser().parseFromString(src, "text/html");
+  doc.querySelectorAll("script, style, head, title").forEach((n) => n.remove());
+  doc.querySelectorAll("br").forEach((n) => n.replaceWith("\n"));
+  doc.querySelectorAll("p, div, tr, li, h1, h2, h3, h4, h5, h6, blockquote, table").forEach((n) => n.append("\n"));
+  doc.querySelectorAll("a[href]").forEach((a) => {
+    const href = a.getAttribute("href") ?? "";
+    if (/^https?:/i.test(href) && a.textContent?.trim() && !a.textContent.includes(href)) a.append(` (${href})`);
+  });
+  return (doc.body.textContent ?? "")
+    .replace(/[ \t\u00a0]+/g, " ")
+    .replace(/ *\n */g, "\n")
+    .replace(/\n{3,}/g, "\n\n")
+    .trim();
+}
+
+/** 미리보기용 문서: 스크립트·외부 연결을 막은 격리 문서 (sandbox iframe의 srcdoc) */
+export function htmlPreviewDoc(src: string): string {
+  const csp = `<meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src https: http: data:; style-src 'unsafe-inline' https:; font-src https: data:;">`;
+  const base = `<meta charset="utf-8"><meta name="color-scheme" content="light only"><base target="_blank">`;
+  const body = stripRawHtmlMark(src);
+  if (/<head[^>]*>/i.test(body)) return body.replace(/<head[^>]*>/i, (m) => `${m}${csp}${base}`);
+  if (/<html[^>]*>/i.test(body)) return body.replace(/<html[^>]*>/i, (m) => `${m}<head>${csp}${base}</head>`);
+  return `<!doctype html><html><head>${csp}${base}<style>body{margin:12px;font-family:-apple-system,'Apple SD Gothic Neo',sans-serif;font-size:14px;line-height:1.6;color:#1f2937;background:#fff}</style></head><body>${body}</body></html>`;
+}
+
+/** 저장된 본문이 HTML 모드에서 쓴 것인지: 임시본 표시가 있거나(임시보관함), 편집기 감쌈이 없음(이 앱이 보낸 대기열 메일) */
+function rawSourceOf(html: string | null | undefined, fromOwnOutbox: boolean): string | undefined {
+  if (!html) return undefined;
+  if (html.startsWith(RAW_HTML_MARK)) return stripRawHtmlMark(html);
+  if (fromOwnOutbox && !html.includes("data-sdm-body")) return html;
+  return undefined;
 }
 
 const ALLOWED_TAGS = new Set([
@@ -177,14 +232,16 @@ export function wrapBody(inner: string): string {
 /** 임시보관함의 메일을 이어서 작성 */
 export function draftFromSaved(m: MessageDetail): ComposeDraft {
   const files = m.attachments.filter((a) => !a.inline);
+  const htmlSource = rawSourceOf(m.html, false);
   return {
+    htmlSource,
     key: seq++,
     accountId: m.accountId,
     to: m.to.map(formatAddress).join(", "),
     cc: m.cc.map(formatAddress).join(", "),
     bcc: (m.bcc ?? []).map(formatAddress).join(", "),
     subject: m.subject,
-    bodyHtml: m.html ? sanitizeForQuote(unwrapBody(m.html)) : textToHtml(m.text ?? ""),
+    bodyHtml: htmlSource ? "<div><br></div>" : m.html ? sanitizeForQuote(unwrapBody(m.html)) : textToHtml(m.text ?? ""),
     inReplyTo: m.inReplyTo ?? undefined,
     references: m.references ?? undefined,
     draftId: m.id,
@@ -196,14 +253,16 @@ export function draftFromSaved(m: MessageDetail): ComposeDraft {
 
 /** 발송 취소·예약 취소: 대기열에서 꺼낸 내용으로 작성창을 다시 엶 (첨부는 파일로 다시 받아 둠) */
 export function draftFromOutbox(r: OutboxRestore, files: File[]): ComposeDraft {
+  const htmlSource = rawSourceOf(r.html, true);
   return {
+    htmlSource,
     key: seq++,
     accountId: r.accountId,
     to: r.to,
     cc: r.cc,
     bcc: r.bcc,
     subject: r.subject,
-    bodyHtml: r.html ? sanitizeForQuote(unwrapBody(r.html)) : "<div><br></div>",
+    bodyHtml: htmlSource ? "<div><br></div>" : r.html ? sanitizeForQuote(unwrapBody(r.html)) : "<div><br></div>",
     inReplyTo: r.inReplyTo,
     references: r.references,
     replyToMessageId: r.replyToMessageId,
